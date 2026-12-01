@@ -99,6 +99,7 @@ fun createConversationTools(
             })
         }
     ),
+    // 和 recent_chats 一样只查当前助手的对话 (#2372)。
     conversationSearchTool { query, from, before ->
         conversationRepo.searchMessages(
             keyword = query,

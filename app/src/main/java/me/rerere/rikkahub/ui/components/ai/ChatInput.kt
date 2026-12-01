@@ -174,10 +174,6 @@ fun ChatInput(
         }
     }
 
-    if (loading) {
-        KeepScreenOn()
-    }
-
     val themeShape = MaterialTheme.shapes.largeIncreased
     val containerShape = RoundedCornerShape(
         topStart = themeShape.topStart,
@@ -205,6 +201,10 @@ fun ChatInput(
 
     val asr = LocalASRState.current
     val asrState by asr.state.collectAsState()
+    // 生成和录音共用一个亮屏标记，避免其中一项结束时清掉另一项的标记。
+    if (loading || asrState.isRecording) {
+        KeepScreenOn()
+    }
     val hapticFeedback = LocalHapticFeedback.current
     val soundEffectPlayer: SoundEffectPlayer = koinInject()
     LaunchedEffect(Unit) {
