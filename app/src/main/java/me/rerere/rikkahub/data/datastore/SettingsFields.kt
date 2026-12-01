@@ -7,6 +7,9 @@ import me.rerere.rikkahub.utils.JsonInstant
 import kotlin.reflect.KProperty1
 import kotlin.uuid.Uuid
 
+internal class SettingsFieldReadException(val keyName: String, cause: Exception) :
+    IllegalStateException("Cannot read setting: $keyName", cause)
+
 /**
  * [Settings] 的一个字段和它在 DataStore 里的 key 的对应关系。
  *
@@ -23,8 +26,16 @@ internal class SettingsField<T, P : Any>(
 
     /** key 不存在时保留 [settings] 里原有的值。 */
     fun read(preferences: Preferences, settings: Settings): Settings {
-        val stored = preferences[key] ?: return settings
-        return settings.set(decode(stored))
+        return try {
+            val stored = preferences[key] ?: return settings
+            settings.set(decode(stored))
+        } catch (e: Exception) {
+            throw SettingsFieldReadException(key.name, e)
+        }
+    }
+
+    fun remove(preferences: MutablePreferences) {
+        preferences.remove(key)
     }
 
     /** 把这个字段恢复成 key 不存在时的取值。 */

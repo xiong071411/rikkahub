@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -217,14 +218,30 @@ class RouteActivity : ComponentActivity() {
         enableEdgeToEdge()
         disableNavigationBarContrast()
         super.onCreate(savedInstanceState)
-        if (CrashHandler.hasCrashed(this)) {
-            startActivity(Intent(this, SafeModeActivity::class.java))
-            finish()
+        if ((application as RikkaHubApp).initializationFailure != null || CrashHandler.hasCrashed(this)) {
+            openSafeMode()
             return
         }
         if (savedInstanceState == null) {
             handleIntent(intent)
         }
+        lifecycleScope.launch {
+            val loadError = settingsStore.awaitInitialLoad().exceptionOrNull()
+            if (loadError == null) {
+                showAppContent()
+            } else {
+                Log.e(TAG, "Settings could not be loaded", loadError)
+                openSafeMode()
+            }
+        }
+    }
+
+    private fun openSafeMode() {
+        startActivity(Intent(this, SafeModeActivity::class.java))
+        finish()
+    }
+
+    private fun showAppContent() {
         setContent {
             val currentDensity = LocalDensity.current
             // 确保如果手表系统 ROM 覆盖重置了 BaseContext 的 DPI，Compose 也能无缝以指定缩放呈现

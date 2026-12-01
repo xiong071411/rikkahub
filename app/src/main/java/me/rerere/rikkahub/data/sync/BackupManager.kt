@@ -19,6 +19,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.migration.SettingsJsonMigrator
+import me.rerere.rikkahub.data.datastore.settingsPreferencesFile
 import me.rerere.rikkahub.data.db.AppDatabase
 import me.rerere.rikkahub.data.db.AppDatabaseFactory
 import me.rerere.rikkahub.data.db.SQLiteConfiguration
@@ -43,50 +44,12 @@ class BackupManager(
     private val restoreMutex = Mutex()
 
     suspend fun createBackup(includeDatabase: Boolean, includeFiles: Boolean): File = withContext(Dispatchers.IO) {
-        val timestamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss"))
-        val archive = File.createTempFile("backup_${timestamp}_", ".zip", context.cacheDir)
-        val staging = Files.createTempDirectory(context.cacheDir.toPath(), "backup-").toFile()
-        try {
-            val settings = settingsStore.awaitLoaded()
-            ZipOutputStream(FileOutputStream(archive)).use { zip ->
-                zip.putNextEntry(ZipEntry("settings.json"))
-                val settingsJson = json.encodeSettings(settings, settingsStore.launchCountFlow.first())
-                zip.write(settingsJson.toByteArray(Charsets.UTF_8))
-                zip.closeEntry()
-                if (includeDatabase) {
-                    val snapshot = File(staging, SQLiteConfiguration.DATABASE_NAME)
-                    createDatabaseSnapshot(snapshot)
-                    addFile(zip, snapshot, DatabaseBackup.ARCHIVE_DATABASE)
-                }
-                if (includeFiles) {
-                    for (folder in ATTACHMENT_FOLDERS) {
-                        val directory = File(context.filesDir, folder)
-                        val files = if (folder in NESTED_ATTACHMENT_FOLDERS) {
-                            directory.walkTopDown().asSequence()
-                        } else {
-                            directory.listFiles().orEmpty().asSequence()
-                        }
-                        for (file in files.filter { it.isFile }) {
-                            currentCoroutineContext().ensureActive()
-                            // A media result still being downloaded is incomplete and gets renamed when it finishes.
-                            if (folder == FileFolders.MEDIA_CREATION &&
-                                file.name.endsWith(MediaCreationFiles.PARTIAL_SUFFIX)
-                            ) {
-                                continue
-                            }
-                            val relative = file.relativeTo(directory).invariantSeparatorsPath
-                            PendingRestore.resolveInside(directory, relative)
-                            addFile(zip, file, "$folder/$relative")
-                        }
-                    }
-                }
-            }
-            archive
-        } catch (e: Throwable) {
-            archive.delete()
-            throw e
-        } finally {
-            staging.deleteRecursively()
+        val settings = settingsStore.awaitLoaded()
+        createArchive(context, includeFiles, if (includeDatabase) ::createDatabaseSnapshot else null) { zip ->
+            zip.putNextEntry(ZipEntry("settings.json"))
+            val settingsJson = json.encodeSettings(settings, settingsStore.launchCountFlow.first())
+            zip.write(settingsJson.toByteArray(Charsets.UTF_8))
+            zip.closeEntry()
         }
     }
 
@@ -192,12 +155,6 @@ class BackupManager(
         return true
     }
 
-    private fun addFile(zip: ZipOutputStream, file: File, name: String) {
-        zip.putNextEntry(ZipEntry(name))
-        file.inputStream().use { it.copyTo(zip) }
-        zip.closeEntry()
-    }
-
     companion object {
         private const val TAG = "BackupManager"
 
@@ -206,6 +163,76 @@ class BackupManager(
 
         /** Backed up with their subdirectories; the other folders only contain top-level files. */
         private val NESTED_ATTACHMENT_FOLDERS = setOf(FileFolders.SKILLS, FileFolders.MEDIA_CREATION)
+
+        /** The chat backup is importable even when the raw preferences cannot be decoded. */
+        internal suspend fun createRecoveryBackup(context: Context): File = withContext(Dispatchers.IO) {
+            val databaseFile = context.getDatabasePath(SQLiteConfiguration.DATABASE_NAME)
+            val snapshotDatabase: ((File) -> Unit)? = if (databaseFile.isFile) {
+                { destination -> DatabaseBackup.createFileSnapshot(context, databaseFile, destination) }
+            } else {
+                null
+            }
+            createArchive(context, includeFiles = true, snapshotDatabase = snapshotDatabase) { zip ->
+                val settings = context.settingsPreferencesFile()
+                if (settings.isFile) addFile(zip, settings, settings.name)
+            }
+        }
+
+        private suspend fun createArchive(
+            context: Context,
+            includeFiles: Boolean,
+            snapshotDatabase: ((File) -> Unit)?,
+            writeSettings: suspend (ZipOutputStream) -> Unit,
+        ): File {
+            val timestamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss"))
+            val staging = Files.createTempDirectory(context.cacheDir.toPath(), "backup-").toFile()
+            try {
+                val archive = File.createTempFile("backup_${timestamp}_", ".zip", context.cacheDir)
+                try {
+                    ZipOutputStream(FileOutputStream(archive)).use { zip ->
+                        writeSettings(zip)
+                        if (snapshotDatabase != null) {
+                            val snapshot = File(staging, SQLiteConfiguration.DATABASE_NAME)
+                            snapshotDatabase(snapshot)
+                            addFile(zip, snapshot, DatabaseBackup.ARCHIVE_DATABASE)
+                        }
+                        if (includeFiles) addAttachments(context, zip)
+                    }
+                    return archive
+                } catch (e: Throwable) {
+                    archive.delete()
+                    throw e
+                }
+            } finally {
+                staging.deleteRecursively()
+            }
+        }
+
+        private suspend fun addAttachments(context: Context, zip: ZipOutputStream) {
+            for (folder in ATTACHMENT_FOLDERS) {
+                val directory = File(context.filesDir, folder)
+                val files = if (folder in NESTED_ATTACHMENT_FOLDERS) {
+                    directory.walkTopDown().asSequence()
+                } else {
+                    directory.listFiles().orEmpty().asSequence()
+                }
+                for (file in files.filter { it.isFile }) {
+                    currentCoroutineContext().ensureActive()
+                    if (folder == FileFolders.MEDIA_CREATION && file.name.endsWith(MediaCreationFiles.PARTIAL_SUFFIX)) {
+                        continue
+                    }
+                    val relative = file.relativeTo(directory).invariantSeparatorsPath
+                    PendingRestore.resolveInside(directory, relative)
+                    addFile(zip, file, "$folder/$relative")
+                }
+            }
+        }
+
+        private fun addFile(zip: ZipOutputStream, file: File, name: String) {
+            zip.putNextEntry(ZipEntry(name))
+            file.inputStream().use { it.copyTo(zip) }
+            zip.closeEntry()
+        }
 
         // 启动次数不在 Settings 里，备份文件里仍放在 settings.json 的这个字段，和旧备份保持一致
         private const val LAUNCH_COUNT_KEY = "launchCount"

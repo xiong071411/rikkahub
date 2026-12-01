@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.ui.pages.chat
 
+import android.os.Process
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
@@ -297,6 +298,7 @@ private fun ChatListNormal(
             .associateBy { it.id }
     }
     val lastMessageIndex = conversation.messageNodes.lastIndex
+    val renderFadingEdge = remember { Process.is64Bit() }
     // 流式输出时会频繁重组，只在相关配置变了才重新查找模型
     val needsSetup = remember(settings.init, settings.providers, settings.chatModelId, settings.assistants, conversation.assistantId, conversation.config) {
         !settings.init && settings.getChatModelOf(conversation) == null
@@ -345,12 +347,16 @@ private fun ChatListNormal(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier
                     .fillMaxSize()
-                    .topFadingEdge(innerPadding.calculateTopPadding() + 24.dp)
+                    .then(
+                        if (renderFadingEdge) Modifier.topFadingEdge(innerPadding.calculateTopPadding() + 24.dp)
+                        else Modifier
+                    )
                     .hazeSource(state = hazeState),
             ) {
             itemsIndexed(
                 items = conversation.messageNodes,
-                key = { index, item -> item.id },
+                key = { _, item -> item.id },
+                contentType = { _, item -> item.messages.getOrNull(item.selectIndex)?.role },
             ) { index, node ->
                 Column {
                     ListSelectableItem(
@@ -387,7 +393,7 @@ private fun ChatListNormal(
                                 // 默认选中从第一条到这一条
                                 selectionState.start(
                                     conversation.messageNodes.map { it.id }
-                                        .subList(0, conversation.messageNodes.indexOf(node) + 1)
+                                        .subList(0, index + 1)
                                 )
                             },
                             onUpdate = {

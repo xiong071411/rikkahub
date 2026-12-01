@@ -15,9 +15,12 @@ object CrashHandler {
         val appContext = context.applicationContext
         val defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
-            Log.e(TAG, "Uncaught exception on thread ${thread.name}", throwable)
-            markCrashed(appContext, thread, throwable)
-            defaultHandler?.uncaughtException(thread, throwable)
+            try {
+                Log.e(TAG, "Uncaught exception on thread ${thread.name}", throwable)
+                markCrashed(appContext, thread, throwable)
+            } finally {
+                defaultHandler?.uncaughtException(thread, throwable)
+            }
         }
     }
 
@@ -36,10 +39,30 @@ object CrashHandler {
             .edit { remove(KEY_CRASHED).remove(KEY_STACKTRACE) }
     }
 
+    internal fun formatStackTrace(throwable: Throwable): String = buildString {
+        var cause: Throwable? = throwable
+        repeat(4) { depth ->
+            val error = cause ?: return@buildString
+            if (depth > 0) append("Caused by: ")
+            append(error.javaClass.name)
+            error.message?.let { message ->
+                append(": ").append(message, 0, minOf(message.length, 512))
+            }
+            appendLine()
+            val frames = error.stackTrace
+            for (index in 0 until minOf(frames.size, 20)) {
+                if (length >= MAX_STACKTRACE_LENGTH) return@buildString
+                append("\tat ")
+                appendLine(frames[index])
+            }
+            cause = error.cause
+        }
+    }.take(MAX_STACKTRACE_LENGTH)
+
     private fun markCrashed(context: Context, thread: Thread, throwable: Throwable) {
         val stackTrace = buildString {
             appendLine("Thread: ${thread.name}")
-            appendLine(throwable.stackTraceToString())
+            append(formatStackTrace(throwable))
         }.take(MAX_STACKTRACE_LENGTH)
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit(commit = true) {

@@ -24,7 +24,9 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.retryWhen
@@ -48,6 +50,8 @@ private const val TAG = "PreferencesStore"
 
 private const val SETTINGS_STORE_NAME = "settings"
 
+internal fun Context.settingsPreferencesFile(): File = preferencesDataStoreFile(SETTINGS_STORE_NAME)
+
 // 读取失败时的最大重试次数
 private const val READ_MAX_RETRIES = 3
 
@@ -61,7 +65,7 @@ private val Context.settingsStore: DataStore<Preferences>
     }
 
 private fun createSettingsDataStore(context: Context): DataStore<Preferences> {
-    val file = context.preferencesDataStoreFile(SETTINGS_STORE_NAME)
+    val file = context.settingsPreferencesFile()
     return PreferenceDataStoreFactory.create(
         corruptionHandler = ReplaceFileCorruptionHandler { exception ->
             // 文件已损坏无法解析, 先留一份原文件用于排查/抢救, 再重建为空
@@ -219,8 +223,15 @@ class SettingsStore internal constructor(
     /** 当前设置。加载完成前是 [Settings.dummy]，需要真实设置时用 [awaitLoaded]。 */
     val settingsFlow: StateFlow<Settings> = state.asStateFlow()
 
+    private val loadResult = MutableStateFlow<Result<Unit>?>(null)
+    internal val initialLoadResult = loadResult.asStateFlow()
+    internal suspend fun awaitInitialLoad(): Result<Unit> = initialLoadResult.filterNotNull().first()
+
     /** 等启动时的读盘完成后返回当前设置，不会返回 [Settings.dummy]。已经加载完时直接返回。 */
-    suspend fun awaitLoaded(): Settings = state.first { !it.init }
+    suspend fun awaitLoaded(): Settings {
+        awaitInitialLoad().getOrThrow()
+        return state.value
+    }
 
     private val stateLock = Any()
 
@@ -228,20 +239,23 @@ class SettingsStore internal constructor(
     // 启动后第一次写入前是 null，那一次整份写入：读盘时规整过、补出来的值要固定到盘上，不能只留在内存里
     private var persisted: Settings? = null
     private val persistMutex = Mutex()
+    private val repairMutex = Mutex()
 
     init {
-        // 整份设置的 JSON 解码很重，不能放在主线程
-        scope.launch(Dispatchers.Default) {
-            state.value = try {
-                preferencesFlow.first().toSettings().normalized()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                // 读不出设置就不能带着占位值继续运行：界面上是一份默认设置，而任何修改都落不了盘
-                Log.e(TAG, "Failed to load settings", e)
-                Runtime.getRuntime().halt(1)
-                throw e
-            }
+        scope.launch(Dispatchers.Default) { loadSettings() }
+    }
+
+    private suspend fun loadSettings() {
+        // 读盘失败时保留原始设置，普通页面等待结果，安全模式可以直接检查磁盘字段。
+        loadResult.value = try {
+            state.value = preferencesFlow.first().toSettings().normalized()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        } catch (e: OutOfMemoryError) {
+            Result.failure(e)
         }
     }
 
@@ -303,11 +317,19 @@ class SettingsStore internal constructor(
                 .sortedByDescending { (_, chars) -> chars }
         }
         .distinctUntilChanged()
+        .catch { emit(emptyList()) }
 
     /** 把 [keyName] 对应的字段恢复成默认值，返回时已经落盘。认不出的 key 不做任何事。 */
-    suspend fun resetStoredField(keyName: String) {
-        val field = SETTINGS_FIELDS.find { it.key.name == keyName } ?: return
-        update { field.reset(it) }
+    suspend fun resetStoredField(keyName: String) = repairMutex.withLock {
+        val field = SETTINGS_FIELDS.find { it.key.name == keyName } ?: return@withLock
+        if (awaitInitialLoad().isSuccess) {
+            update { field.reset(it) }
+        } else {
+            withContext(NonCancellable + Dispatchers.Default) {
+                dataStore.edit { field.remove(it) }
+                loadSettings()
+            }
+        }
     }
 
     // 只原子地修改单个 key，不经过 Settings

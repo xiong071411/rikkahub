@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.ui.components.message
 
+import android.os.Process
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.fadeIn
@@ -81,6 +82,7 @@ import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.AssistantAffectScope
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.replaceRegexes
+import me.rerere.rikkahub.ui.components.richtext.LARGE_MARKDOWN_LENGTH
 import me.rerere.rikkahub.ui.components.richtext.MarkdownBlock
 import me.rerere.rikkahub.ui.components.richtext.SelectableContent
 import me.rerere.rikkahub.ui.components.richtext.ZoomableAsyncImage
@@ -314,6 +316,8 @@ private fun MessagePartsBlock(
     val hapticFeedback = LocalHapticFeedback.current
     val settings = LocalSettings.current
     val partsState by rememberUpdatedState(parts)
+    val animateSize = remember { Process.is64Bit() }
+    val sizeAnimation = if (animateSize) Modifier.animateContentSize() else Modifier
 
     val handleClickCitation: (String) -> Unit = remember {
         handler@{ citationId ->
@@ -360,7 +364,7 @@ private fun MessagePartsBlock(
                         maxOf(COLLAPSED_VISIBLE_STEPS, block.steps.size - firstPendingIndex)
                     }
                     ChainOfThought(
-                        modifier = Modifier.animateContentSize(),
+                        modifier = sizeAnimation,
                         steps = block.steps,
                         collapsedVisibleCount = collapsedVisibleCount,
                         collapsedAdaptiveWidth = isReasoningOnlyBlock,
@@ -414,6 +418,10 @@ private fun MessagePartsBlock(
                     is UIMessagePart.Text -> {
                         // 只有正在生成的最后一段文字可能停在没写完的语法上
                         val streamingText = loading && block.index == parts.lastIndex
+                        val scope = if (role == MessageRole.USER) AssistantAffectScope.USER else AssistantAffectScope.ASSISTANT
+                        val content = remember(part.text, assistant?.regexes, scope) {
+                            part.text.replaceRegexes(assistant, scope, visual = true)
+                        }
                         val textContent = @Composable {
                             if (role == MessageRole.USER) {
                                 ChatMessageBubble(
@@ -423,25 +431,18 @@ private fun MessagePartsBlock(
                                     // 用户气泡不占满整行，和助手的回复错开
                                     modifier = Modifier
                                         .padding(start = 24.dp)
-                                        .animateContentSize(),
+                                        .then(sizeAnimation),
                                 ) {
                                     MarkdownBlock(
-                                        content = part.text.replaceRegexes(
-                                            assistant = assistant,
-                                            scope = AssistantAffectScope.USER,
-                                            visual = true,
-                                        ),
+                                        content = content,
+                                        paginateLargeContent = true,
                                         onClickCitation = handleClickCitation
                                     )
                                 }
                             } else {
                                 if (settings.displaySetting.showAssistantBubble) {
-                                    val content = part.text.replaceRegexes(
-                                        assistant = assistant,
-                                        scope = AssistantAffectScope.ASSISTANT,
-                                        visual = true,
-                                    )
-                                    val splitByParagraph = settings.displaySetting.splitAssistantBubbleByParagraph
+                                    val splitByParagraph = settings.displaySetting.splitAssistantBubbleByParagraph &&
+                                        content.length < LARGE_MARKDOWN_LENGTH
                                     // 拆成多个气泡只影响显示，消息本身还是一条
                                     val paragraphs = remember(content, splitByParagraph) {
                                         if (splitByParagraph) {
@@ -456,11 +457,12 @@ private fun MessagePartsBlock(
                                                 ChatMessageBubble(
                                                     role = role,
                                                     color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = settings.displaySetting.bubbleOpacity),
-                                                    modifier = Modifier.animateContentSize(),
+                                                    modifier = sizeAnimation,
                                                 ) {
                                                     MarkdownBlock(
                                                         content = paragraph,
                                                         streaming = streamingText && index == paragraphs.lastIndex,
+                                                        paginateLargeContent = true,
                                                         onClickCitation = handleClickCitation,
                                                     )
                                                 }
@@ -469,15 +471,11 @@ private fun MessagePartsBlock(
                                     }
                                 } else {
                                     MarkdownBlock(
-                                        content = part.text.replaceRegexes(
-                                            assistant = assistant,
-                                            scope = AssistantAffectScope.ASSISTANT,
-                                            visual = true,
-                                        ),
+                                        content = content,
                                         streaming = streamingText,
+                                        paginateLargeContent = true,
                                         onClickCitation = handleClickCitation,
-                                        modifier = Modifier
-                                            .animateContentSize()
+                                        modifier = sizeAnimation,
                                     )
                                 }
                             }

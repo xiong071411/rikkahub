@@ -25,6 +25,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -285,22 +288,24 @@ private fun AssistantLocalToolContent(
                     icon = HugeIcons.Tap01,
                     title = { Text(stringResource(R.string.assistant_page_local_tools_phone_use_title)) },
                     description = {
-                        Column {
-                            Text(stringResource(R.string.assistant_page_local_tools_phone_use_desc))
-                            // 开了工具但服务没开时模型调用会直接报错，在这里说明原因
-                            if (LocalToolOption.PhoneUse in assistant.localTools && !phoneUseServiceOn) {
-                                Text(
-                                    text = stringResource(
-                                        if (phoneUseServiceStopped) {
-                                            R.string.assistant_page_local_tools_phone_use_service_stopped
-                                        } else {
-                                            R.string.assistant_page_local_tools_phone_use_service_off
-                                        }
-                                    ),
-                                    color = MaterialTheme.colorScheme.error,
-                                )
-                            }
+                        val descriptionText = stringResource(R.string.assistant_page_local_tools_phone_use_desc)
+                        val warning = if (LocalToolOption.PhoneUse in assistant.localTools && !phoneUseServiceOn) {
+                            stringResource(
+                                if (phoneUseServiceStopped) R.string.assistant_page_local_tools_phone_use_service_stopped
+                                else R.string.assistant_page_local_tools_phone_use_service_off
+                            )
+                        } else {
+                            null
                         }
+                        val errorColor = MaterialTheme.colorScheme.error
+                        // Keep one text node so ListItem baseline measurement does not place nested children.
+                        Text(buildAnnotatedString {
+                            append(descriptionText)
+                            if (warning != null) {
+                                append('\n')
+                                withStyle(SpanStyle(color = errorColor)) { append(warning) }
+                            }
+                        })
                     },
                 )
             }

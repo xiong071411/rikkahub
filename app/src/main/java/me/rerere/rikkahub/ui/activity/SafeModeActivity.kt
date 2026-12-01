@@ -13,6 +13,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -34,6 +35,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -42,6 +44,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.SheetValue
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -58,18 +62,21 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.rerere.rikkahub.data.datastore.Settings
+import me.rerere.rikkahub.data.datastore.SettingsFieldReadException
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.getCurrentAssistant
 import me.rerere.rikkahub.data.sync.BackupManager
 import me.rerere.rikkahub.ui.pages.backup.components.BackupDialog
 import me.rerere.rikkahub.ui.components.ui.CardGroup
 import me.rerere.rikkahub.ui.hooks.writeStringPreference
-import me.rerere.rikkahub.ui.theme.RikkahubTheme
+import me.rerere.rikkahub.RikkaHubApp
 import me.rerere.rikkahub.RouteActivity
 import me.rerere.rikkahub.utils.CrashHandler
+import org.koin.android.ext.android.get
 import org.koin.android.ext.android.inject
 import java.io.File
 import java.time.LocalDateTime
@@ -82,21 +89,32 @@ private const val TAG = "SafeModeActivity"
 private const val LARGE_FIELD_MIN_CHARS = 5_000_000
 
 class SafeModeActivity : ComponentActivity() {
-    private val settingsStore by inject<SettingsStore>()
     private val backupManager by inject<BackupManager>()
 
     @OptIn(ExperimentalMaterial3Api::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val stackTrace = CrashHandler.getStackTrace(this)
-        CrashHandler.clearCrashed(this)
+        val previousCrash = CrashHandler.getStackTrace(this)
+        val initializationFailure = (application as RikkaHubApp).initializationFailure
+        val settingsStore = if (initializationFailure == null) get<SettingsStore>() else null
         enableEdgeToEdge()
         setContent {
-            RikkahubTheme {
-                val settings by settingsStore.settingsFlow.collectAsStateWithLifecycle()
+            MaterialExpressiveTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
+                val settings = settingsStore?.settingsFlow?.collectAsStateWithLifecycle()?.value?.takeUnless { it.init }
+                val loadResult = settingsStore?.initialLoadResult?.collectAsStateWithLifecycle()?.value
+                val settingsReady = settings != null && loadResult?.isSuccess == true
+                val failure = initializationFailure ?: loadResult?.exceptionOrNull()
+                val stackTrace = remember(failure) { failure?.let(CrashHandler::formatStackTrace) ?: previousCrash }
                 var showAssistantPicker by remember { mutableStateOf(false) }
-                val largeFields by remember { settingsStore.largeStoredFieldsFlow(LARGE_FIELD_MIN_CHARS) }
+                val largeFields by remember {
+                    settingsStore?.largeStoredFieldsFlow(LARGE_FIELD_MIN_CHARS) ?: flowOf(emptyList())
+                }
                     .collectAsStateWithLifecycle(emptyList())
+                val failedKey = (failure as? SettingsFieldReadException)?.keyName
+                val oversizedFields = remember(largeFields) { largeFields.toMap() }
+                val fieldsToReset = remember(oversizedFields, failedKey) {
+                    (oversizedFields.keys + listOfNotNull(failedKey)).toList()
+                }
                 var pendingClearKey by remember { mutableStateOf<String?>(null) }
                 var clearing by remember { mutableStateOf(false) }
                 var exporting by remember { mutableStateOf(false) }
@@ -114,7 +132,11 @@ class SafeModeActivity : ComponentActivity() {
                     exporting = true
                     scope.launch {
                         try {
-                            val archive = backupManager.createBackup(includeDatabase = true, includeFiles = true)
+                            val archive = if (settingsReady) {
+                                backupManager.createBackup(includeDatabase = true, includeFiles = true)
+                            } else {
+                                BackupManager.createRecoveryBackup(context)
+                            }
                             try {
                                 withContext(Dispatchers.IO) {
                                     val output = contentResolver.openOutputStream(uri)
@@ -187,8 +209,9 @@ class SafeModeActivity : ComponentActivity() {
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(innerPadding)
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                            .verticalScroll(rememberScrollState())
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
                             text = stringResource(R.string.safe_mode_description),
@@ -196,18 +219,26 @@ class SafeModeActivity : ComponentActivity() {
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
 
-                        Text(
-                            text = stringResource(
-                                R.string.safe_mode_current_assistant,
-                                settings.getCurrentAssistant().name.ifEmpty { stringResource(R.string.safe_mode_default_assistant) }),
-                            style = MaterialTheme.typography.bodyLarge,
-                        )
+                        if (settings != null) {
+                            Text(
+                                text = stringResource(
+                                    R.string.safe_mode_current_assistant,
+                                    settings.getCurrentAssistant().name.ifEmpty {
+                                        stringResource(R.string.safe_mode_default_assistant)
+                                    }
+                                ),
+                                style = MaterialTheme.typography.bodyLarge,
+                            )
+                        }
 
                         Button(
                             onClick = {
+                                CrashHandler.clearCrashed(context)
+                                context.writeStringPreference("lastConversationId", null)
                                 startActivity(Intent(this@SafeModeActivity, RouteActivity::class.java))
                                 finish()
                             },
+                            enabled = settingsReady,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(stringResource(R.string.safe_mode_enter_app))
@@ -215,6 +246,7 @@ class SafeModeActivity : ComponentActivity() {
 
                         OutlinedButton(
                             onClick = { showAssistantPicker = true },
+                            enabled = settingsReady,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(stringResource(R.string.safe_mode_switch_assistant))
@@ -226,7 +258,7 @@ class SafeModeActivity : ComponentActivity() {
                                     .format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss"))
                                 exportLauncher.launch("rikkahub_backup_$timestamp.zip")
                             },
-                            enabled = !busy,
+                            enabled = !busy && (loadResult != null || initializationFailure != null),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
@@ -238,7 +270,7 @@ class SafeModeActivity : ComponentActivity() {
 
                         OutlinedButton(
                             onClick = { showImportConfirm = true },
-                            enabled = !busy,
+                            enabled = !busy && settingsStore != null,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
@@ -248,16 +280,20 @@ class SafeModeActivity : ComponentActivity() {
                             )
                         }
 
-                        if (largeFields.isNotEmpty()) {
+                        if (fieldsToReset.isNotEmpty()) {
                             CardGroup(
                                 modifier = Modifier.fillMaxWidth(),
-                                title = { Text("Oversized data") },
+                                title = { Text("Settings recovery") },
                             ) {
-                                largeFields.forEach { (key, chars) ->
+                                fieldsToReset.forEach { key ->
                                     item(
                                         headlineContent = { Text(storedFieldLabel(key)) },
                                         supportingContent = {
-                                            Text("%.1f million characters".format(chars / 1_000_000f))
+                                            val chars = oversizedFields[key]
+                                            Text(
+                                                if (chars != null) "%.1f million characters".format(chars / 1_000_000f)
+                                                else "Unreadable setting"
+                                            )
                                         },
                                         trailingContent = {
                                             FilledTonalButton(
@@ -291,20 +327,16 @@ class SafeModeActivity : ComponentActivity() {
                                 }
                             }
                             Card(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .weight(1f),
+                                modifier = Modifier.fillMaxWidth(),
                                 colors = CardDefaults.cardColors(
                                     containerColor = MaterialTheme.colorScheme.surfaceVariant
                                 )
                             ) {
-                                val vScroll = rememberScrollState()
                                 val hScroll = rememberScrollState()
                                 Text(
                                     text = stackTrace,
                                     modifier = Modifier
                                         .padding(12.dp)
-                                        .verticalScroll(vScroll)
                                         .horizontalScroll(hScroll),
                                     style = MaterialTheme.typography.bodySmall,
                                     fontFamily = FontFamily.Monospace,
@@ -341,14 +373,13 @@ class SafeModeActivity : ComponentActivity() {
                     BackupDialog()
                 }
 
-                pendingClearKey?.let { key ->
+                pendingClearKey?.takeIf { settingsStore != null }?.let { key ->
                     AlertDialog(
                         onDismissRequest = { pendingClearKey = null },
                         title = { Text("Clear ${storedFieldLabel(key)}?") },
                         text = {
                             Text(
-                                "This data is large enough to make the app run out of memory. " +
-                                    "Clearing resets it to the default and cannot be undone."
+                                "Clearing resets this setting to its default and cannot be undone."
                             )
                         },
                         confirmButton = {
@@ -358,7 +389,12 @@ class SafeModeActivity : ComponentActivity() {
                                     clearing = true
                                     scope.launch {
                                         try {
-                                            settingsStore.resetStoredField(key)
+                                            settingsStore?.resetStoredField(key)
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (e: Exception) {
+                                            Log.e(TAG, "Failed to reset setting", e)
+                                            Toast.makeText(context, e.message ?: e.toString(), Toast.LENGTH_LONG).show()
                                         } finally {
                                             clearing = false
                                         }
@@ -374,7 +410,7 @@ class SafeModeActivity : ComponentActivity() {
                     )
                 }
 
-                if (showAssistantPicker) {
+                if (showAssistantPicker && settings != null && settingsStore != null) {
                     AssistantPickerSheet(
                         settings = settings,
                         onAssistantSelected = { assistantId ->
@@ -435,7 +471,7 @@ private fun AssistantPickerSheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     contentPadding = PaddingValues(bottom = 8.dp)
                 ) {
-                    items(settings.assistantTags, key = { it.id }) { tag ->
+                    items(settings.assistantTags, key = { it.id.toString() }, contentType = { "tag" }) { tag ->
                         FilterChip(
                             onClick = {
                                 selectedTagIds = if (tag.id in selectedTagIds) {
@@ -456,7 +492,7 @@ private fun AssistantPickerSheet(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(filteredAssistants, key = { it.id }) { assistant ->
+                items(filteredAssistants, key = { it.id.toString() }, contentType = { "assistant" }) { assistant ->
                     val checked = assistant.id == settings.assistantId
                     Card(
                         onClick = {

@@ -97,6 +97,27 @@ class SettingsStoreTest {
     }
 
     @Test
+    fun `a bad stored field can be repaired before settings load`() = runBlocking {
+        open().disk.edit {
+            it[SettingsStore.LOREBOOKS] = "invalid JSON"
+            it[SettingsStore.TITLE_PROMPT] = "kept"
+        }
+        val reopened = open()
+        val store = reopened.store
+
+        val failure = store.awaitInitialLoad().exceptionOrNull() as SettingsFieldReadException
+        assertEquals(SettingsStore.LOREBOOKS.name, failure.keyName)
+        assertTrue(store.settingsFlow.value.init)
+        assertEquals("invalid JSON", reopened.disk.data.first()[SettingsStore.LOREBOOKS])
+
+        store.resetStoredField(failure.keyName)
+
+        assertEquals("kept", store.awaitLoaded().titlePrompt)
+        assertEquals(emptyList<Lorebook>(), store.settingsFlow.value.lorebooks)
+        assertEquals(null, reopened.disk.data.first()[SettingsStore.LOREBOOKS])
+    }
+
+    @Test
     fun `concurrent updates are all applied`() = runBlocking {
         val store = open().store
         store.update { it.copy(webServerPort = 0) }

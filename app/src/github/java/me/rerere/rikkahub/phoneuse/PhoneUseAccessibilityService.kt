@@ -21,7 +21,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import org.koin.android.ext.android.inject
+import me.rerere.rikkahub.RikkaHubApp
+import org.koin.android.ext.android.get
 import java.io.ByteArrayOutputStream
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -40,8 +41,8 @@ private const val JPEG_QUALITY = 80
  * 不监听无障碍事件，只在工具调用时读取窗口、派发手势。
  */
 class PhoneUseAccessibilityService : AccessibilityService(), PhoneController {
-    private val manager: PhoneUseManager by inject()
-    private val indicator by lazy { GestureIndicator(this) }
+    private var manager: PhoneUseManager? = null
+    private val indicator = lazy { GestureIndicator(this) }
 
     // 和最近一次 captureScreen 返回的元素一一对应，setText 靠它找到节点
     @Volatile
@@ -49,17 +50,19 @@ class PhoneUseAccessibilityService : AccessibilityService(), PhoneController {
 
     override fun onServiceConnected() {
         Log.i(TAG, "onServiceConnected")
-        manager.attach(this)
+        if ((application as RikkaHubApp).initializationFailure != null) return
+        manager = get<PhoneUseManager>().also { it.attach(this) }
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
-        manager.detach(this)
+        manager?.detach(this)
+        manager = null
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
-        manager.detach(this)
-        indicator.dismiss()
+        manager?.detach(this)
+        if (indicator.isInitialized()) indicator.value.dismiss()
         super.onDestroy()
     }
 
@@ -276,7 +279,7 @@ class PhoneUseAccessibilityService : AccessibilityService(), PhoneController {
             .addStroke(GestureDescription.StrokeDescription(path, 0, durationMs))
             .build()
         // 效果和手势同时开始；覆盖层不接收触摸，不会挡住手势
-        withContext(Dispatchers.Main) { indicator.show(fromX, fromY, toX, toY, durationMs) }
+        withContext(Dispatchers.Main) { indicator.value.show(fromX, fromY, toX, toY, durationMs) }
         return suspendCancellableCoroutine { continuation ->
             val dispatched = dispatchGesture(
                 gesture,

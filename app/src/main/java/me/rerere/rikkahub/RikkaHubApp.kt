@@ -22,6 +22,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import me.rerere.common.android.appTempFolder
@@ -60,8 +61,21 @@ const val MEDIA_CREATION_NOTIFICATION_CHANNEL_ID = "media_creation"
 const val MEMORY_DREAM_NOTIFICATION_CHANNEL_ID = "memory_dream"
 
 class RikkaHubApp : Application() {
+    internal var initializationFailure: Throwable? = null
+        private set
+
     override fun onCreate() {
         super.onCreate()
+        CrashHandler.install(this)
+        try {
+            initializeApp()
+        } catch (e: Exception) {
+            initializationFailure = e
+            Log.e(TAG, "Application initialization failed", e)
+        }
+    }
+
+    private fun initializeApp() {
         // Restore files and settings before eager Koin singletons or workers can access them.
         try {
             val restored = runBlocking(Dispatchers.IO) {
@@ -85,9 +99,14 @@ class RikkaHubApp : Application() {
         // set cursor window size to 32MB
         DatabaseUtil.setCursorWindowSize(32 * 1024 * 1024)
 
-        // install crash handler
-        CrashHandler.install(this)
+        // 设置可用后再启动普通业务，出错时给安全模式留出可用资源。
+        get<AppScope>().launch {
+            get<SettingsStore>().initialLoadResult.first { it?.isSuccess == true }
+            startBackgroundTasks()
+        }
+    }
 
+    private fun startBackgroundTasks() {
         // delete temp files
         deleteTempFiles()
 

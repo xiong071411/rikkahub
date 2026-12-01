@@ -96,6 +96,7 @@ fun HighlightCodeBlock(
         fontSize = 12.sp,
         lineHeight = 16.sp,
     ),
+    preferCollapsed: Boolean = false,
 ) {
     val darkMode = LocalDarkMode.current
     val colorPalette = if (darkMode) AtomOneDarkPalette else AtomOneLightPalette
@@ -111,8 +112,9 @@ fun HighlightCodeBlock(
         mutableStateOf(false)
     }
 
-    var isExpanded by remember(settings.displaySetting.codeBlockAutoCollapse) {
-        mutableStateOf(!settings.displaySetting.codeBlockAutoCollapse)
+    val autoCollapse = settings.displaySetting.codeBlockAutoCollapse || preferCollapsed
+    var isExpanded by remember(autoCollapse) {
+        mutableStateOf(!autoCollapse)
     }
     val autoWrap = settings.displaySetting.codeBlockAutoWrap
     val showLineNumbers = settings.displaySetting.showLineNumbers
@@ -181,10 +183,17 @@ fun HighlightCodeBlock(
                 }
                 else -> {
                     val textStyle = LocalTextStyle.current.merge(style)
-                    val codeLines = remember(code) { code.lines() }
-                    val collapsedCode = remember(codeLines) { codeLines.take(COLLAPSE_LINES).joinToString("\n") }
-                    val displayCode = if (isExpanded) code else collapsedCode
-                    val displayLines = remember(displayCode) { displayCode.lines() }
+                    val previewLines = remember(code, autoCollapse) {
+                        if (autoCollapse) code.lineSequence().take(COLLAPSE_LINES + 1).toList() else emptyList()
+                    }
+                    val displayCode = if (isExpanded || previewLines.size <= COLLAPSE_LINES) {
+                        code
+                    } else {
+                        remember(previewLines) { previewLines.take(COLLAPSE_LINES).joinToString("\n") }
+                    }
+                    val displayLines = remember(displayCode, showLineNumbers) {
+                        if (showLineNumbers) displayCode.lines() else emptyList()
+                    }
 
                     // 如果显示行号且自动换行，需要逐行渲染以保持对齐
                     when {
@@ -212,7 +221,7 @@ fun HighlightCodeBlock(
 
                     Spacer(Modifier.height(4.dp))
                     // 代码折叠按钮
-                    if (settings.displaySetting.codeBlockAutoCollapse && codeLines.size > COLLAPSE_LINES) {
+                    if (previewLines.size > COLLAPSE_LINES) {
                         Box(
                             modifier = Modifier
                                 .onClick {
