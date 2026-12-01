@@ -3,7 +3,6 @@ package me.rerere.rikkahub.ui.components.richtext
 import android.content.ClipData
 import android.graphics.Canvas
 import android.graphics.Paint
-import android.os.Process
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -31,13 +30,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,9 +51,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
 import me.rerere.hugeicons.HugeIcons
@@ -92,8 +86,6 @@ import kotlin.time.Clock
 private val FUNCTION_PLOT_LANGUAGES = setOf("function-plot", "function_plot", "plot")
 private val CHEMICAL_STRUCTURE_LANGUAGES = setOf("chemical-structure", "chemical_structure", "chemistry")
 private val VISUAL_DIAGRAM_LANGUAGES = setOf("visual-diagram", "visual_diagram", "diagram")
-private const val TABLE_CELLS_PER_PAGE = 192
-private const val TABLE_ROWS_PER_PAGE = 32
 
 @Preview(showBackground = true)
 @Composable
@@ -158,8 +150,7 @@ fun MarkdownBlock(
     modifier: Modifier = Modifier,
     style: TextStyle = LocalTextStyle.current,
     streaming: Boolean = false,
-    paginateLargeContent: Boolean = false,
-    onClickCitation: (String) -> Unit = {},
+    onClickCitation: (String) -> Unit = {}
 ) {
     val enableLatexRendering = LocalSettings.current.displaySetting.enableLatexRendering
     val enableFunctionPlotRendering = LocalSettings.current.displaySetting.enableFunctionPlotRendering
@@ -182,11 +173,7 @@ fun MarkdownBlock(
     }
 
     val currentOnClickCitation by rememberUpdatedState(onClickCitation)
-    val collapseCode = paginateLargeContent && !remember { Process.is64Bit() }
-    val components = remember(
-        enableLatexRendering, enableFunctionPlotRendering, enableChemicalStructureRendering,
-        paginateLargeContent, collapseCode
-    ) {
+    val components = remember(enableLatexRendering, enableFunctionPlotRendering, enableChemicalStructureRendering) {
         MarkdownComponents(
             codeBlock = { block ->
                 val language = block.language ?: "plaintext"
@@ -207,7 +194,6 @@ fun MarkdownBlock(
                             language = language,
                             modifier = Modifier.fillMaxWidth(),
                             completeCodeBlock = block.closed,
-                            preferCollapsed = collapseCode,
                         )
                     }
                 } else if (isChemicalStructure) {
@@ -219,7 +205,6 @@ fun MarkdownBlock(
                                 language = language,
                                 modifier = Modifier.fillMaxWidth(),
                                 completeCodeBlock = block.closed,
-                                preferCollapsed = collapseCode,
                             )
                         }
                     } else {
@@ -228,7 +213,6 @@ fun MarkdownBlock(
                             language = language,
                             modifier = Modifier.fillMaxWidth(),
                             completeCodeBlock = block.closed,
-                            preferCollapsed = collapseCode,
                         )
                     }
                 } else if (isFunctionPlot) {
@@ -241,7 +225,6 @@ fun MarkdownBlock(
                             language = language,
                             modifier = Modifier.fillMaxWidth(),
                             completeCodeBlock = block.closed,
-                            preferCollapsed = collapseCode,
                         )
                     }
                 } else {
@@ -250,7 +233,6 @@ fun MarkdownBlock(
                         language = language,
                         modifier = Modifier.fillMaxWidth(),
                         completeCodeBlock = block.closed,
-                        preferCollapsed = collapseCode,
                     )
                 }
             },
@@ -270,7 +252,7 @@ fun MarkdownBlock(
             } else {
                 null
             },
-            table = { table -> TableCard(table, paginateLargeContent) },
+            table = { table -> TableCard(table) },
             details = MaterialMarkdownDefaults.components.details,
             inlineMath = if (enableLatexRendering) {
                 { formula -> SafeLatexInline.cached(formula, context) }
@@ -294,7 +276,6 @@ fun MarkdownBlock(
         theme = theme,
         components = components,
         streaming = streaming,
-        paginateLargeContent = paginateLargeContent,
     )
 }
 
@@ -418,34 +399,21 @@ private fun parseColorCode(code: String): Color? {
 
 // 表格卡片（工具栏 + 表格）
 @Composable
-private fun TableCard(table: MarkdownBlock.Table, paginateLargeContent: Boolean) {
+private fun TableCard(table: MarkdownBlock.Table) {
     val clipboardManager = LocalClipboard.current
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
-    val columns = remember(table) { maxOf(1, table.header.size, table.rows.maxOfOrNull { it.size } ?: 0) }
-    val rowsPerPage = (TABLE_CELLS_PER_PAGE / columns).coerceIn(1, TABLE_ROWS_PER_PAGE)
-    val pageCount = if (paginateLargeContent && table.rows.size > rowsPerPage) {
-        (table.rows.size - 1) / rowsPerPage + 1
-    } else {
-        1
-    }
-    var selectedPage by rememberSaveable { mutableIntStateOf(0) }
-    val page = selectedPage.coerceIn(0, pageCount - 1)
-    val displayedTable = remember(table, pageCount, page, rowsPerPage) {
-        if (pageCount == 1) table else {
-            val start = page * rowsPerPage
-            table.copy(rows = table.rows.subList(start, minOf(start + rowsPerPage, table.rows.size)))
-        }
-    }
+    val tableCsv = remember(table) { buildTableCsv(table) }
+    // HTML 写出的表格没有 Markdown 源码，复制时退回到 CSV
+    val tableText = table.source ?: tableCsv
 
     val createDocumentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/csv")
     ) { uri ->
         uri?.let {
-            scope.launch(Dispatchers.IO) {
+            scope.launch {
                 try {
-                        val tableCsv = buildTableCsv(table)
                     context.contentResolver.openOutputStream(it)?.use { outputStream ->
                         outputStream.write(tableCsv.toByteArray())
                     }
@@ -492,7 +460,6 @@ private fun TableCard(table: MarkdownBlock.Table, paginateLargeContent: Boolean)
                         .clip(RoundedCornerShape(4.dp))
                         .onClick {
                             scope.launch {
-                                val tableText = table.source ?: withContext(Dispatchers.Default) { buildTableCsv(table) }
                                 clipboardManager.setClipEntry(ClipEntry(ClipData.newPlainText("table", tableText)))
                             }
                         }
@@ -518,13 +485,11 @@ private fun TableCard(table: MarkdownBlock.Table, paginateLargeContent: Boolean)
                 )
             }
         }
-        if (pageCount > 1) MarkdownPageControls(page, pageCount) { selectedPage = it }
         MaterialMarkdownDefaults.Table(
-            table = displayedTable,
+            table = table,
             outerBorder = null,
             shape = RectangleShape,
         )
-        if (pageCount > 1) MarkdownPageControls(page, pageCount) { selectedPage = it }
     }
 }
 

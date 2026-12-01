@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
@@ -22,14 +21,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,29 +41,18 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.conflate
-import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.map
 import me.rerere.bettertext.markdown.MarkdownBlock
 import me.rerere.bettertext.markdown.MarkdownComponents
-import me.rerere.bettertext.markdown.MarkdownDocument
 import me.rerere.bettertext.markdown.MarkdownInline
 import me.rerere.bettertext.markdown.MarkdownInlineContent
 import me.rerere.bettertext.markdown.MarkdownTheme
-import me.rerere.bettertext.markdown.MarkdownStreamParser
 import me.rerere.bettertext.markdown.TableCell
 import me.rerere.hugeicons.HugeIcons
-import me.rerere.hugeicons.stroke.ArrowLeft01
 import me.rerere.hugeicons.stroke.ArrowRight01
 import me.rerere.hugeicons.stroke.Image02
 import me.rerere.ui.table.DataTable
 import kotlin.math.max
 import me.rerere.bettertext.markdown.Markdown as BetterMarkdown
-
-internal const val LARGE_MARKDOWN_LENGTH = 8_192
-private const val MARKDOWN_BLOCKS_PER_PAGE = 32
 
 /**
  * 用 Material 3 主题渲染 Markdown，解析和排版交给 BetterText 的 Markdown 模块。
@@ -90,103 +74,22 @@ fun MaterialMarkdown(
     components: MarkdownComponents = MaterialMarkdownDefaults.components,
     softBreakAsLineBreak: Boolean = true,
     streaming: Boolean = false,
-    paginateLargeContent: Boolean = false,
     onLinkClick: ((url: String) -> Unit)? = null,
 ) {
     val merged = LocalTextStyle.current.merge(style)
     val resolved = merged.copy(color = merged.color.takeOrElse { LocalContentColor.current })
     // 插槽里的组件（代码块、表格工具栏等）用 Material 的 Text，让它们也拿到正文样式
     ProvideTextStyle(resolved) {
-        if (paginateLargeContent && content.length >= LARGE_MARKDOWN_LENGTH) {
-            LongMarkdown(content, modifier, resolved, theme, components, softBreakAsLineBreak, streaming, onLinkClick)
-        } else {
-            BetterMarkdown(
-                content = content,
-                modifier = modifier,
-                style = resolved,
-                theme = theme,
-                components = components,
-                softBreakAsLineBreak = softBreakAsLineBreak,
-                streaming = streaming,
-                onLinkClick = onLinkClick,
-            )
-        }
-    }
-}
-
-@Composable
-private fun LongMarkdown(
-    content: String,
-    modifier: Modifier,
-    style: TextStyle,
-    theme: MarkdownTheme,
-    components: MarkdownComponents,
-    softBreakAsLineBreak: Boolean,
-    streaming: Boolean,
-    onLinkClick: ((String) -> Unit)?,
-) {
-    val parser = remember(softBreakAsLineBreak) { MarkdownStreamParser(softBreakAsLineBreak) }
-    val input by rememberUpdatedState(content to streaming)
-    val parseResult by produceState<Result<MarkdownDocument>?>(null, parser) {
-        snapshotFlow { input }
-            .conflate()
-            .map { (text, incomplete) ->
-                try {
-                    Result.success(parser.parse(text, incomplete))
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    Result.failure(e)
-                }
-            }
-            .flowOn(Dispatchers.Default)
-            .collect { value = it }
-    }
-    val document = parseResult?.getOrNull()
-    if (document == null) {
-        Text(
-            text = content.take(if (parseResult == null) 512 else LARGE_MARKDOWN_LENGTH),
+        BetterMarkdown(
+            content = content,
             modifier = modifier,
-            style = style,
-            maxLines = if (parseResult == null) 6 else 24,
-            overflow = TextOverflow.Ellipsis,
+            style = resolved,
+            theme = theme,
+            components = components,
+            softBreakAsLineBreak = softBreakAsLineBreak,
+            streaming = streaming,
+            onLinkClick = onLinkClick,
         )
-        return
-    }
-    if (streaming || document.blocks.size <= MARKDOWN_BLOCKS_PER_PAGE) {
-        BetterMarkdown(document, modifier, style, theme, components, onLinkClick)
-        return
-    }
-
-    var selectedPage by rememberSaveable { mutableIntStateOf(0) }
-    val pageCount = (document.blocks.size - 1) / MARKDOWN_BLOCKS_PER_PAGE + 1
-    val page = selectedPage.coerceIn(0, pageCount - 1)
-    val pageDocument = remember(document, page) {
-        val start = page * MARKDOWN_BLOCKS_PER_PAGE
-        val end = minOf(start + MARKDOWN_BLOCKS_PER_PAGE, document.blocks.size)
-        MarkdownDocument(document.source, document.blocks.subList(start, end))
-    }
-    Column(modifier) {
-        MarkdownPageControls(page, pageCount) { selectedPage = it }
-        BetterMarkdown(pageDocument, style = style, theme = theme, components = components, onLinkClick = onLinkClick)
-        MarkdownPageControls(page, pageCount) { selectedPage = it }
-    }
-}
-
-@Composable
-internal fun MarkdownPageControls(page: Int, pageCount: Int, onPageChange: (Int) -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        IconButton(onClick = { onPageChange(page - 1) }, enabled = page > 0) {
-            Icon(HugeIcons.ArrowLeft01, contentDescription = "Previous page")
-        }
-        Text("${page + 1}/$pageCount", style = MaterialTheme.typography.labelMedium, maxLines = 1)
-        IconButton(onClick = { onPageChange(page + 1) }, enabled = page + 1 < pageCount) {
-            Icon(HugeIcons.ArrowRight01, contentDescription = "Next page")
-        }
     }
 }
 

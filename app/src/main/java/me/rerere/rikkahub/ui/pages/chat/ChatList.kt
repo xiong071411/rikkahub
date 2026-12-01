@@ -1,6 +1,4 @@
 package me.rerere.rikkahub.ui.pages.chat
-
-import android.os.Process
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
@@ -306,7 +304,6 @@ private fun ChatListNormal(
             .associateBy { it.id }
     }
     val lastMessageIndex = conversation.messageNodes.lastIndex
-    val renderFadingEdge = remember { Process.is64Bit() }
 
     Box(
         modifier = Modifier
@@ -351,16 +348,12 @@ private fun ChatListNormal(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier
                     .fillMaxSize()
-                    .then(
-                        if (renderFadingEdge) Modifier.topFadingEdge(innerPadding.calculateTopPadding() + 24.dp)
-                        else Modifier
-                    )
+                    .topFadingEdge(innerPadding.calculateTopPadding() + 24.dp)
                     .hazeSource(state = hazeState),
             ) {
             itemsIndexed(
                 items = conversation.messageNodes,
-                key = { _, item -> item.id },
-                contentType = { _, item -> item.messages.getOrNull(item.selectIndex)?.role },
+                key = { index, item -> item.id },
             ) { index, node ->
                 Column(
                     modifier = if (index == lastMessageIndex) Modifier.chatAnchorMinHeight(lastNodeMinHeight) else Modifier,
@@ -400,7 +393,7 @@ private fun ChatListNormal(
                                 // 默认选中从第一条到这一条
                                 selectionState.start(
                                     conversation.messageNodes.map { it.id }
-                                        .subList(0, index + 1)
+                                        .subList(0, conversation.messageNodes.indexOf(node) + 1)
                                 )
                             },
                             onUpdate = {
