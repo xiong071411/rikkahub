@@ -13,6 +13,7 @@ import me.rerere.rikkahub.data.db.fts.MessageFtsManager
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
+import me.rerere.rikkahub.data.sync.engine.SyncTombstoneManager
 import me.rerere.rikkahub.utils.JsonInstant
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -42,6 +43,7 @@ class ConversationRepositoryLoneSurrogateTest {
             database = database,
             filesManager = FilesManager(context, FilesRepository(database.managedFileDao()), AppScope()),
             messageFtsManager = MessageFtsManager(database),
+            syncTombstoneManager = SyncTombstoneManager(database),
         )
     }
 
