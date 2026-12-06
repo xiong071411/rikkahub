@@ -4,6 +4,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import me.rerere.ai.core.MessageRole
@@ -11,9 +12,12 @@ import me.rerere.ai.core.sum
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.ui.StreamChunkHandler
 import me.rerere.ai.ui.ToolApprovalState
+import me.rerere.ai.ui.ToolStepMetadata
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.finishReasoning
+import me.rerere.ai.ui.metadataAs
+import me.rerere.ai.ui.toMetadata
 import me.rerere.ai.util.json
 import kotlin.time.Clock
 import kotlin.time.Duration
@@ -103,7 +107,12 @@ internal class AgentLoop(
         } else {
             generate(step.messages, params, base)
         }
-        update(hooks.finishStep(generated, newPartsFrom = base.parts.size).copy(finishedAt = now()))
+        val maxExistingToolStep = base.parts.mapNotNull { part ->
+            (part as? UIMessagePart.Tool)?.metadataAs<ToolStepMetadata>()?.stepIndex
+        }.maxOrNull() ?: 0
+        val stepIndex = maxOf(generated.stepCount ?: ((base.stepCount ?: 0) + 1), maxExistingToolStep + 1)
+        val tagged = generated.tagNewToolStep(newPartsFrom = base.parts.size, stepIndex = stepIndex)
+        update(hooks.finishStep(tagged, newPartsFrom = base.parts.size).copy(finishedAt = now()))
     }
 
     // 续写普通回复时最后一个 part 不是执行完的工具或通知，这时追加会把续写变成新的一轮
@@ -253,5 +262,21 @@ private fun UIMessage.withStepStats(stepBase: UIMessage, stepTime: Duration): UI
     lastUsage = usage ?: stepBase.lastUsage,
     stepCount = (stepBase.stepCount ?: 0) + 1,
 )
+
+private fun UIMessage.tagNewToolStep(newPartsFrom: Int, stepIndex: Int): UIMessage {
+    if (newPartsFrom >= parts.size) return this
+    var changed = false
+    val stepMetadata = ToolStepMetadata(stepIndex = stepIndex).toMetadata()
+    val updatedParts = parts.mapIndexed { index, part ->
+        if (index >= newPartsFrom && part is UIMessagePart.Tool) {
+            changed = true
+            // 合并写入，避免覆盖 thoughtSignature / signature 等已有协议元数据
+            part.copy(metadata = JsonObject((part.metadata ?: emptyMap()) + stepMetadata))
+        } else {
+            part
+        }
+    }
+    return if (changed) copy(parts = updatedParts) else this
+}
 
 private fun now() = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault())

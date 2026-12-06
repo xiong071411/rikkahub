@@ -34,6 +34,27 @@ data class ClaudeReasoningMetadata(
 ) : PartMetadata
 
 /**
+ * Claude 兼容协议下 tool_use 块携带的扩展签名（如中转层透传的 Gemini thoughtSignature），
+ * 存在时在多轮回放中随 tool_use 原样带回。
+ */
+@Serializable
+data class ClaudeToolMetadata(
+    val signature: String? = null,
+) : PartMetadata
+
+/**
+ * Agent 多步工具循环中为同一批工具调用记录的步骤编号。
+ *
+ * 连续两步工具调用之间可能没有任何文本或思考摘要，靠该编号在回放时保留真实的步骤边界，
+ * 避免不同步骤的顺序工具调用被合并成单次并行调用、破坏因果顺序并反复击穿提示词缓存。
+ */
+@Serializable
+data class ToolStepMetadata(
+    @SerialName("tool_step_index")
+    val stepIndex: Int? = null,
+) : PartMetadata
+
+/**
  * OpenAI Responses API reasoning item 的元数据, 回传时需要携带 id 和 encrypted_content
  */
 @Serializable

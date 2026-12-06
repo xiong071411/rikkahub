@@ -49,6 +49,7 @@ import me.rerere.ai.provider.providers.groupPartsByToolBoundary
 import me.rerere.ai.provider.runQuotaQuery
 import me.rerere.ai.provider.stream.SseEvent
 import me.rerere.ai.ui.ClaudeReasoningMetadata
+import me.rerere.ai.ui.ClaudeToolMetadata
 import me.rerere.ai.ui.ImageGenerationItem
 import me.rerere.ai.ui.ServerToolMetadata
 import me.rerere.ai.ui.ServerToolProtocol
@@ -457,6 +458,13 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
 
             put("stream", stream)
 
+            // 显式透传会话 ID，避免中转层按首条消息哈希计算 sessionId 时让分支对话与原对话碰撞
+            params.sessionId?.takeIf { it.isNotBlank() }?.let { sessionId ->
+                put("metadata", buildJsonObject {
+                    put("user_id", sessionId)
+                })
+            }
+
             // system prompt
             val systemMessage = messages.firstOrNull { it.role == MessageRole.SYSTEM }
             val systemTextParts = systemMessage?.parts?.filterIsInstance<UIMessagePart.Text>().orEmpty()
@@ -554,20 +562,48 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
         messages: List<UIMessage>,
         promptCaching: Boolean,
         promptCacheTtl: ClaudePromptCacheTtl
-    ) = buildJsonArray {
-        messages
-            .filter { it.isValidToUpload() && it.role != MessageRole.SYSTEM }
-            .forEach { message ->
+    ): JsonArray {
+        val uploadable = messages.filter { it.isValidToUpload() && it.role != MessageRole.SYSTEM }
+        val raw = buildJsonArray {
+            uploadable.forEachIndexed { index, message ->
                 if (message.role == MessageRole.ASSISTANT) {
-                    addAssistantMessage(message)
+                    addAssistantMessage(message, isLastMessage = index == uploadable.lastIndex)
                 } else {
                     addUserMessage(message)
                 }
             }
-    }.let { messagesArray ->
-        if (!promptCaching) return@let messagesArray
-        insertMessagesCacheControl(messagesArray, promptCacheTtl)
+        }
+        val normalized = mergeAdjacentUserMessages(raw)
+        return if (!promptCaching) normalized else insertMessagesCacheControl(normalized, promptCacheTtl)
     }
+
+    private fun mergeAdjacentUserMessages(messages: JsonArray): JsonArray {
+        val merged = mutableListOf<JsonObject>()
+        for (element in messages) {
+            val current = element.jsonObject
+            val previous = merged.lastOrNull()
+            if (previous != null &&
+                previous["role"]?.jsonPrimitive?.contentOrNull == "user" &&
+                current["role"]?.jsonPrimitive?.contentOrNull == "user"
+            ) {
+                // 上一条助手消息停在 tool_result 后用户发送“继续”时合并为同一条 user 消息，满足角色交替规范
+                val prevContent = previous["content"]?.jsonArray.orEmpty()
+                val currContent = current["content"]?.jsonArray.orEmpty()
+                merged[merged.lastIndex] = JsonObject(
+                    previous + mapOf("content" to JsonArray(prevContent + currContent))
+                )
+            } else {
+                merged.add(current)
+            }
+        }
+        return JsonArray(merged)
+    }
+
+    private fun List<JsonObject>.isTrailingUnsignedThinkingOnly(): Boolean =
+        isNotEmpty() && all { block ->
+            block["type"]?.jsonPrimitive?.contentOrNull == "thinking" &&
+                block["signature"]?.jsonPrimitive?.contentOrNull.isNullOrEmpty()
+        }
 
     /**
      * 在倒数第二条非 tool_result 的 user message 的最后一个 content block 上插入 cache_control
@@ -618,7 +654,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
         })
     }
 
-    private fun JsonArrayBuilder.addAssistantMessage(message: UIMessage) {
+    private fun JsonArrayBuilder.addAssistantMessage(message: UIMessage, isLastMessage: Boolean) {
         val groups = groupPartsByToolBoundary(message.parts)
         val contentBuffer = mutableListOf<JsonObject>()
 
@@ -650,8 +686,8 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
             }
         }
 
-        // 输出剩余内容
-        if (contentBuffer.isNotEmpty()) {
+        // 输出剩余内容；历史消息若中断在无签名的裸 thinking 块上，避免向模型回放残缺 assistant 轮次
+        if (contentBuffer.isNotEmpty() && (isLastMessage || !contentBuffer.isTrailingUnsignedThinkingOnly())) {
             add(buildJsonObject {
                 put("role", "assistant")
                 putJsonArray("content") { contentBuffer.forEach { add(it) } }
@@ -766,7 +802,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
             } else {
                 put("type", "thinking")
                 put("thinking", reasoning)
-                claudeMetadata?.signature?.let { put("signature", it) }
+                claudeMetadata?.signature?.takeIf { it.isNotEmpty() }?.let { put("signature", it) }
             }
         }
 
@@ -778,6 +814,9 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
         put("id", toolCallId)
         put("name", toolName)
         put("input", inputAsJson())
+        metadataAs<ClaudeToolMetadata>()?.signature?.takeIf { it.isNotEmpty() }?.let {
+            put("signature", it)
+        }
     }
 
     private fun UIMessagePart.Tool.toToolResultBlock() = buildJsonObject {
@@ -806,7 +845,7 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
 
                 "thinking", "thinking_delta", "signature_delta" -> {
                     val thinking = block["thinking"]?.jsonPrimitive?.contentOrNull ?: ""
-                    val signature = block["signature"]?.jsonPrimitive?.contentOrNull
+                    val signature = block["signature"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() }
                     if (thinking.isNotEmpty() || signature != null) {
                         val reasoning = UIMessagePart.Reasoning(
                             reasoning = thinking,
@@ -837,12 +876,14 @@ class ClaudeProvider(private val client: OkHttpClient, context: Context? = null)
                     val id = block["id"]?.jsonPrimitive?.contentOrNull ?: ""
                     val name = block["name"]?.jsonPrimitive?.contentOrNull ?: ""
                     val input = block["input"]?.jsonObject ?: JsonObject(emptyMap())
+                    val signature = block["signature"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() }
                     parts.add(
                         UIMessagePart.Tool(
                             toolCallId = id,
                             toolName = name,
                             input = if (input.isEmpty()) "" else json.encodeToString(input),
-                            output = emptyList()
+                            output = emptyList(),
+                            metadata = signature?.let { ClaudeToolMetadata(signature = it).toMetadata() },
                         )
                     )
                 }

@@ -10,6 +10,7 @@ import me.rerere.ai.provider.stream.DecodeResult
 import me.rerere.ai.provider.stream.SseEvent
 import me.rerere.ai.provider.stream.StreamChunkDecoder
 import me.rerere.ai.ui.ClaudeReasoningMetadata
+import me.rerere.ai.ui.ClaudeToolMetadata
 import me.rerere.ai.ui.ServerToolMetadata
 import me.rerere.ai.ui.ServerToolProtocol
 import me.rerere.ai.ui.ServerToolStatus
@@ -53,12 +54,15 @@ internal class ClaudeStreamDecoder : StreamChunkDecoder {
                     ?: contentBlock["tool_use_id"]?.jsonPrimitive?.contentOrNull
                     ?: "${responseId ?: event.id ?: "response"}:block-$index"
                 val metadata = when (kind) {
-                    "thinking" -> contentBlock["signature"]?.jsonPrimitive?.contentOrNull?.let {
-                        ClaudeReasoningMetadata(signature = it).toMetadata()
-                    }
+                    "thinking" -> contentBlock["signature"]?.jsonPrimitive?.contentOrNull
+                        ?.takeIf { it.isNotEmpty() }
+                        ?.let { ClaudeReasoningMetadata(signature = it).toMetadata() }
                     "redacted_thinking" -> contentBlock["data"]?.jsonPrimitive?.contentOrNull?.let {
                         ClaudeReasoningMetadata(redactedData = it).toMetadata()
                     }
+                    "tool_use" -> contentBlock["signature"]?.jsonPrimitive?.contentOrNull
+                        ?.takeIf { it.isNotEmpty() }
+                        ?.let { ClaudeToolMetadata(signature = it).toMetadata() }
                     else -> null
                 }
                 blocks[index] = ClaudeStreamBlock(kind, blockId, metadata)
@@ -69,6 +73,7 @@ internal class ClaudeStreamDecoder : StreamChunkDecoder {
                         add(StreamChunk.ToolCallStart(
                             id = blockId,
                             toolName = contentBlock["name"]?.jsonPrimitive?.contentOrNull ?: "",
+                            metadata = metadata,
                         ))
                         val input = contentBlock["input"]?.jsonObject
                         if (input != null && input.isNotEmpty()) {
@@ -124,12 +129,16 @@ internal class ClaudeStreamDecoder : StreamChunkDecoder {
                     ))
                     "signature_delta" -> {
                         // 签名可能分成多个 delta 到达，要接在这一块已收到的签名后面
-                        val metadata = delta["signature"]?.jsonPrimitive?.contentOrNull?.let {
-                            val received = block.metadata?.get("signature")?.jsonPrimitive?.contentOrNull.orEmpty()
-                            ClaudeReasoningMetadata(signature = received + it).toMetadata()
+                        val metadata = delta["signature"]?.jsonPrimitive?.contentOrNull
+                            ?.takeIf { it.isNotEmpty() }
+                            ?.let {
+                                val received = block.metadata?.get("signature")?.jsonPrimitive?.contentOrNull.orEmpty()
+                                ClaudeReasoningMetadata(signature = received + it).toMetadata()
+                            }
+                        if (metadata != null) {
+                            blocks[index] = block.copy(metadata = metadata)
+                            add(StreamChunk.ReasoningDelta(block.id, "", metadata))
                         }
-                        blocks[index] = block.copy(metadata = metadata ?: block.metadata)
-                        add(StreamChunk.ReasoningDelta(block.id, "", metadata))
                     }
                     "input_json_delta" -> {
                         val partialJson = delta["partial_json"]?.jsonPrimitive?.contentOrNull ?: ""

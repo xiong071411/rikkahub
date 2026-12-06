@@ -1,12 +1,16 @@
 package me.rerere.ai.provider.providers.google
 
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import me.rerere.ai.core.MessageRole
+import me.rerere.ai.ui.GoogleThoughtMetadata
+import me.rerere.ai.ui.ToolStepMetadata
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.toMetadata
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -415,19 +419,94 @@ class GoogleRequestMessageTest {
             response?.get("result")?.jsonPrimitive?.content?.contains("Expected output value") == true)
     }
 
+    @Test
+    fun `multi-step tools without reasoning preserve separate model and user turns`() {
+        val assistantMessage = UIMessage(
+            role = MessageRole.ASSISTANT,
+            parts = listOf(
+                UIMessagePart.Reasoning(reasoning = "Step 1"),
+                createExecutedTool("call_1", "search", "{}", "r1", stepIndex = 1, thoughtSignature = "sig-1"),
+                createExecutedTool("call_2", "search", "{}", "r2", stepIndex = 1),
+                createExecutedTool("call_3", "scrape", "{}", "r3", stepIndex = 2, thoughtSignature = "sig-2"),
+                UIMessagePart.Text("done"),
+            )
+        )
+
+        val result = invokeBuildContents(listOf(UIMessage.user("q"), assistantMessage))
+
+        assertEquals(
+            listOf("user", "model", "user", "model", "user", "model"),
+            result.map { it.jsonObject["role"]!!.jsonPrimitive.content },
+        )
+        val firstModelCalls = result[1].jsonObject["parts"]!!.jsonArray
+            .filter { it.jsonObject.containsKey("functionCall") }
+        val secondModelCalls = result[3].jsonObject["parts"]!!.jsonArray
+            .filter { it.jsonObject.containsKey("functionCall") }
+        assertEquals(2, firstModelCalls.size)
+        assertEquals(1, secondModelCalls.size)
+        assertEquals("sig-1", firstModelCalls[0].jsonObject["thoughtSignature"]?.jsonPrimitive?.content)
+        assertEquals("sig-2", secondModelCalls[0].jsonObject["thoughtSignature"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun `interrupted tool or unsigned thought followed by user continue merges adjacent user turns`() {
+        val interruptedAfterTool = UIMessage(
+            role = MessageRole.ASSISTANT,
+            parts = listOf(
+                createExecutedTool("call_1", "search", "{}", "r1", stepIndex = 1),
+            )
+        )
+        val interruptedAfterBareThought = UIMessage(
+            role = MessageRole.ASSISTANT,
+            parts = listOf(
+                createExecutedTool("call_2", "scrape", "{}", "r2", stepIndex = 1),
+                UIMessagePart.Reasoning(reasoning = "orphan thought"),
+            )
+        )
+
+        val result = invokeBuildContents(
+            listOf(
+                UIMessage.user("start"),
+                interruptedAfterTool,
+                UIMessage.user("继续1"),
+                interruptedAfterBareThought,
+                UIMessage.user("继续2"),
+            )
+        )
+
+        assertEquals(
+            listOf("user", "model", "user", "model", "user"),
+            result.map { it.jsonObject["role"]!!.jsonPrimitive.content },
+        )
+        val firstMergedUserParts = result[2].jsonObject["parts"]!!.jsonArray
+        assertTrue(firstMergedUserParts[0].jsonObject.containsKey("functionResponse"))
+        assertEquals("继续1", firstMergedUserParts[1].jsonObject["text"]?.jsonPrimitive?.content)
+
+        val secondMergedUserParts = result[4].jsonObject["parts"]!!.jsonArray
+        assertTrue(secondMergedUserParts[0].jsonObject.containsKey("functionResponse"))
+        assertEquals("继续2", secondMergedUserParts[1].jsonObject["text"]?.jsonPrimitive?.content)
+    }
+
     // ==================== Helper Functions ====================
 
     private fun createExecutedTool(
         callId: String,
         name: String,
         input: String,
-        output: String
+        output: String,
+        stepIndex: Int? = null,
+        thoughtSignature: String? = null,
     ): UIMessagePart.Tool {
+        val entries = buildMap {
+            if (stepIndex != null) putAll(ToolStepMetadata(stepIndex = stepIndex).toMetadata())
+            if (thoughtSignature != null) putAll(GoogleThoughtMetadata(thoughtSignature = thoughtSignature).toMetadata())
+        }
         return UIMessagePart.Tool(
             toolCallId = callId,
             toolName = name,
             input = input,
-            output = listOf(UIMessagePart.Text(output))
+            output = listOf(UIMessagePart.Text(output)),
+            metadata = entries.takeIf { it.isNotEmpty() }?.let(::JsonObject),
         )
     }
 }

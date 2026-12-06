@@ -707,20 +707,48 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
     }
 
     private fun buildContents(messages: List<UIMessage>): JsonArray {
-        return buildJsonArray {
-            messages
-                .filter { it.role != MessageRole.SYSTEM && it.isValidToUpload() }
-                .forEach { message ->
-                    if (message.role == MessageRole.ASSISTANT) {
-                        addModelMessage(message)
-                    } else {
-                        addUserMessage(message)
-                    }
+        val uploadable = messages.filter { it.role != MessageRole.SYSTEM && it.isValidToUpload() }
+        val raw = buildJsonArray {
+            uploadable.forEachIndexed { index, message ->
+                if (message.role == MessageRole.ASSISTANT) {
+                    addModelMessage(message, isLastMessage = index == uploadable.lastIndex)
+                } else {
+                    addUserMessage(message)
                 }
+            }
         }
+        return mergeAdjacentUserContents(raw)
     }
 
-    private fun JsonArrayBuilder.addModelMessage(message: UIMessage) {
+    private fun mergeAdjacentUserContents(contents: JsonArray): JsonArray {
+        val merged = mutableListOf<JsonObject>()
+        for (element in contents) {
+            val current = element.jsonObject
+            val previous = merged.lastOrNull()
+            if (previous != null &&
+                previous["role"]?.jsonPrimitive?.contentOrNull == "user" &&
+                current["role"]?.jsonPrimitive?.contentOrNull == "user"
+            ) {
+                // 上一条助手消息在工具执行后中断且用户发送了“继续”时，避免发出相邻两条 user 消息
+                val prevParts = previous["parts"]?.jsonArray.orEmpty()
+                val currParts = current["parts"]?.jsonArray.orEmpty()
+                merged[merged.lastIndex] = JsonObject(
+                    previous + mapOf("parts" to JsonArray(prevParts + currParts))
+                )
+            } else {
+                merged.add(current)
+            }
+        }
+        return JsonArray(merged)
+    }
+
+    private fun List<JsonObject>.isTrailingUnsignedThoughtOnly(): Boolean =
+        isNotEmpty() && all { part ->
+            part["thought"]?.jsonPrimitive?.booleanOrNull == true &&
+                part["thoughtSignature"]?.jsonPrimitive?.contentOrNull.isNullOrEmpty()
+        }
+
+    private fun JsonArrayBuilder.addModelMessage(message: UIMessage, isLastMessage: Boolean) {
         val groups = groupPartsByToolBoundary(message.parts)
         val partsBuffer = mutableListOf<JsonObject>()
 
@@ -752,8 +780,8 @@ class GoogleProvider(private val client: OkHttpClient, context: Context? = null)
             }
         }
 
-        // 输出剩余内容
-        if (partsBuffer.isNotEmpty()) {
+        // 输出剩余内容；历史消息若中断在无签名的裸思考块上，避免向模型回放残缺 model 轮次
+        if (partsBuffer.isNotEmpty() && (isLastMessage || !partsBuffer.isTrailingUnsignedThoughtOnly())) {
             add(buildJsonObject {
                 put("role", "model")
                 putJsonArray("parts") { partsBuffer.forEach { add(it) } }

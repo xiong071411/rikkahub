@@ -181,7 +181,7 @@ jobs:
 
       - name: Test AI regressions
         run: |
-          ./gradlew :ai:testDebugUnitTest --tests '*QuotaQueryRunnerTest' --tests '*ChatCompletionsStreamDecoderNullTest' --tests '*ModelFilterTest' --tests '*AgentLoopTest' \
+          ./gradlew :ai:testDebugUnitTest --tests '*QuotaQueryRunnerTest' --tests '*ChatCompletionsStreamDecoderNullTest' --tests '*ModelFilterTest' --tests '*AgentLoopTest' --tests '*ProviderMessageGroupingTest' --tests '*GoogleRequestMessageTest' --tests '*GoogleThinkingConfigTest' --tests '*GoogleThoughtSignaturePartTest' --tests '*ClaudeRequestMessageTest' --tests '*ClaudeThinkingReplayTest' --tests '*ClaudePromptCacheRequestTest' \
             --max-workers=2 --no-parallel -Pkotlin.compiler.execution.strategy=in-process \
             '-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8' --stacktrace
 

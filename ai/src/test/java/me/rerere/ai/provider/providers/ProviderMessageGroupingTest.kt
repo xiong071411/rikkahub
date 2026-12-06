@@ -1,8 +1,12 @@
 package me.rerere.ai.provider.providers
 
+import kotlinx.serialization.json.JsonObject
 import me.rerere.ai.core.MessageRole
+import me.rerere.ai.ui.GoogleThoughtMetadata
+import me.rerere.ai.ui.ToolStepMetadata
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.toMetadata
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -338,14 +342,57 @@ class ProviderMessageGroupingTest {
         assertEquals("Final answer", (content[1] as UIMessagePart.Text).text)
     }
 
+    @Test
+    fun `consecutive tool steps without intervening content should split by step index`() {
+        val parts = listOf(
+            createExecutedTool("call1", "search", stepIndex = 1, thoughtSignature = "sig-1"),
+            createExecutedTool("call2", "search", stepIndex = 1),
+            createExecutedTool("call3", "scrape", stepIndex = 2, thoughtSignature = "sig-2"),
+            createExecutedTool("call4", "search", stepIndex = 3, thoughtSignature = "sig-3"),
+        )
+        val result = groupPartsByToolBoundary(parts)
+
+        assertEquals(3, result.size)
+        assertEquals(listOf("call1", "call2"), (result[0] as PartGroup.Tools).tools.map { it.toolCallId })
+        assertEquals(listOf("call3"), (result[1] as PartGroup.Tools).tools.map { it.toolCallId })
+        assertEquals(listOf("call4"), (result[2] as PartGroup.Tools).tools.map { it.toolCallId })
+    }
+
+    @Test
+    fun `legacy gemini tools without step index should split on non-empty thoughtSignature`() {
+        val parts = listOf(
+            createExecutedTool("call1", "search", thoughtSignature = "sig-1"),
+            createExecutedTool("call2", "search"),
+            createExecutedTool("call3", "search", thoughtSignature = "sig-2"),
+            createExecutedTool("call4", "scrape"),
+            createExecutedTool("call5", "scrape", thoughtSignature = "sig-3"),
+        )
+        val result = groupPartsByToolBoundary(parts)
+
+        assertEquals(3, result.size)
+        assertEquals(listOf("call1", "call2"), (result[0] as PartGroup.Tools).tools.map { it.toolCallId })
+        assertEquals(listOf("call3", "call4"), (result[1] as PartGroup.Tools).tools.map { it.toolCallId })
+        assertEquals(listOf("call5"), (result[2] as PartGroup.Tools).tools.map { it.toolCallId })
+    }
+
     // ==================== Helper Functions ====================
 
-    private fun createExecutedTool(callId: String, name: String): UIMessagePart.Tool {
+    private fun createExecutedTool(
+        callId: String,
+        name: String,
+        stepIndex: Int? = null,
+        thoughtSignature: String? = null,
+    ): UIMessagePart.Tool {
+        val entries = buildMap {
+            if (stepIndex != null) putAll(ToolStepMetadata(stepIndex = stepIndex).toMetadata())
+            if (thoughtSignature != null) putAll(GoogleThoughtMetadata(thoughtSignature = thoughtSignature).toMetadata())
+        }
         return UIMessagePart.Tool(
             toolCallId = callId,
             toolName = name,
             input = "{}",
-            output = listOf(UIMessagePart.Text("Result from $name"))
+            output = listOf(UIMessagePart.Text("Result from $name")),
+            metadata = entries.takeIf { it.isNotEmpty() }?.let(::JsonObject),
         )
     }
 

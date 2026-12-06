@@ -6,15 +6,22 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import me.rerere.ai.core.MessageRole
 import me.rerere.ai.provider.ClaudePromptCacheTtl
 import me.rerere.ai.provider.Model
+import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.TextGenerationResult
 import me.rerere.ai.provider.stream.SseEvent
+import me.rerere.ai.ui.ClaudeReasoningMetadata
 import me.rerere.ai.ui.StreamChunkHandler
 import me.rerere.ai.ui.UIMessage
+import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.toMetadata
 import me.rerere.ai.util.json
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 /**
@@ -164,6 +171,101 @@ class ClaudeThinkingReplayTest {
             ]"""
             ).toList(),
             assistantBlocks(listOf(UIMessage.user("first"), message, UIMessage.user("second"))),
+        )
+    }
+
+    @Test
+    fun `streamed tool_use signature should be preserved and replayed while empty thinking signature is omitted`() {
+        val streamed = stream(
+            "content_block_start" to """{"index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}""",
+            "content_block_delta" to """{"index":0,"delta":{"type":"thinking_delta","thinking":"Summary"}}""",
+            "content_block_stop" to """{"index":0}""",
+            "content_block_start" to """{"index":1,"content_block":{"type":"tool_use","id":"call_1","name":"search","input":{},"signature":"tool-sig-1"}}""",
+            "content_block_delta" to """{"index":1,"delta":{"type":"input_json_delta","partial_json":"{\"q\":\"test\"}"}}""",
+            "content_block_stop" to """{"index":1}""",
+            "message_stop" to "{}",
+        )
+        val executed = streamed.copy(
+            parts = streamed.parts.map { part ->
+                if (part is UIMessagePart.Tool) part.copy(output = listOf(UIMessagePart.Text("ok"))) else part
+            }
+        )
+
+        val replayed = assistantBlocks(listOf(UIMessage.user("first"), executed, UIMessage.user("second")))
+        assertEquals(2, replayed.size)
+        assertEquals("thinking", replayed[0]["type"]?.jsonPrimitive?.content)
+        assertNull(replayed[0]["signature"])
+        assertEquals("tool_use", replayed[1]["type"]?.jsonPrimitive?.content)
+        assertEquals("tool-sig-1", replayed[1]["signature"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun `interrupted tool and bare unsigned thinking should merge adjacent user continue messages`() {
+        val method = ClaudeProvider::class.java.getDeclaredMethod(
+            "buildMessages",
+            List::class.java,
+            Boolean::class.javaPrimitiveType,
+            ClaudePromptCacheTtl::class.java,
+        )
+        method.isAccessible = true
+
+        val interrupted = UIMessage(
+            role = MessageRole.ASSISTANT,
+            parts = listOf(
+                UIMessagePart.Tool(
+                    toolCallId = "call_1",
+                    toolName = "search",
+                    input = "{}",
+                    output = listOf(UIMessagePart.Text("res")),
+                ),
+                UIMessagePart.Reasoning(
+                    reasoning = "orphan",
+                    metadata = ClaudeReasoningMetadata(signature = "").toMetadata(),
+                ),
+            ),
+        )
+
+        val messages = method.invoke(
+            provider,
+            listOf(UIMessage.user("start"), interrupted, UIMessage.user("继续")),
+            false,
+            ClaudePromptCacheTtl.FIVE_MINUTES,
+        ) as JsonArray
+
+        assertEquals(
+            listOf("user", "assistant", "user"),
+            messages.map { it.jsonObject["role"]!!.jsonPrimitive.content },
+        )
+        val mergedUserContent = messages[2].jsonObject["content"]!!.jsonArray
+        assertEquals(
+            listOf("tool_result", "text"),
+            mergedUserContent.map { it.jsonObject["type"]!!.jsonPrimitive.content },
+        )
+        assertEquals("继续", mergedUserContent[1].jsonObject["text"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun `buildMessageRequest forwards sessionId as metadata user_id`() {
+        val method = ClaudeProvider::class.java.getDeclaredMethod(
+            "buildMessageRequest",
+            ProviderSetting.Claude::class.java,
+            List::class.java,
+            TextGenerationParams::class.java,
+            Boolean::class.javaPrimitiveType,
+        )
+        method.isAccessible = true
+
+        val request = method.invoke(
+            provider,
+            ProviderSetting.Claude(promptCaching = false),
+            listOf(UIMessage.user("hi")),
+            TextGenerationParams(model = model, sessionId = "conv-branch-3"),
+            true,
+        ) as JsonObject
+
+        assertEquals(
+            "conv-branch-3",
+            request["metadata"]?.jsonObject?.get("user_id")?.jsonPrimitive?.content,
         )
     }
 }

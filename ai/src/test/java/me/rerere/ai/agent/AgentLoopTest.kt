@@ -20,10 +20,14 @@ import me.rerere.ai.provider.Provider
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.TextGenerationResult
+import me.rerere.ai.ui.GoogleThoughtMetadata
 import me.rerere.ai.ui.StreamChunk
 import me.rerere.ai.ui.ToolApprovalState
+import me.rerere.ai.ui.ToolStepMetadata
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.ai.ui.metadataAs
+import me.rerere.ai.ui.toMetadata
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -623,6 +627,36 @@ class AgentLoopTest {
         assertEquals(listOf(notice("a"), notice("b")), message.parts.take(2))
         assertEquals(listOf("handled"), message.texts())
         assertEquals(model.id, message.modelId)
+    }
+
+    @Test
+    fun `consecutive tool steps tag distinct step indices while preserving tool metadata`() = runTest {
+        val tools = listOf(tool("search") { ok() })
+        provider.stream {
+            emit(StreamChunk.ToolCallStart("call-1", "search", GoogleThoughtMetadata("sig-step-1").toMetadata()))
+            emit(StreamChunk.ToolCallDelta("call-1", inputDelta = "{}"))
+            emit(StreamChunk.ToolCallEnd("call-1"))
+            toolCall("call-2", "search")
+            finish()
+        }
+        provider.stream {
+            emit(StreamChunk.ToolCallStart("call-3", "search", GoogleThoughtMetadata("sig-step-2").toMetadata()))
+            emit(StreamChunk.ToolCallDelta("call-3", inputDelta = "{}"))
+            emit(StreamChunk.ToolCallEnd("call-3"))
+            finish()
+        }
+        provider.stream {
+            text("done")
+            finish()
+        }
+
+        val message = runToEnd(request(tools = tools)).finished().message
+
+        assertEquals(1, message.tool("call-1").metadataAs<ToolStepMetadata>()?.stepIndex)
+        assertEquals("sig-step-1", message.tool("call-1").metadataAs<GoogleThoughtMetadata>()?.thoughtSignature)
+        assertEquals(1, message.tool("call-2").metadataAs<ToolStepMetadata>()?.stepIndex)
+        assertEquals(2, message.tool("call-3").metadataAs<ToolStepMetadata>()?.stepIndex)
+        assertEquals("sig-step-2", message.tool("call-3").metadataAs<GoogleThoughtMetadata>()?.thoughtSignature)
     }
 
     @Test
