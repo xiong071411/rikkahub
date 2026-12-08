@@ -115,7 +115,7 @@ val repositoryModule = module {
     }
 
     single {
-        ChatReadingProgressStore(get())
+        ChatReadingProgressStore(context = get())
     }
 
     single {
