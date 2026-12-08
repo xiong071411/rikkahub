@@ -40,7 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -839,13 +839,9 @@ private fun TerminalModifierKeyButton(
                     var cancelled = false
                     while (true) {
                         val event = awaitPointerEvent()
-                        if (event.type == PointerEventType.Cancel) {
-                            cancelled = true
-                            break
-                        }
                         val change = event.changes.firstOrNull { it.id == pointerId } ?: break
                         if (!change.pressed) {
-                            cancelled = change.isConsumed
+                            cancelled = !change.changedToUp()
                             break
                         }
                     }
@@ -948,13 +944,9 @@ private fun TerminalActionKeyButton(
                         try {
                             while (true) {
                                 val event = awaitPointerEvent()
-                                if (event.type == PointerEventType.Cancel) {
-                                    cancelled = true
-                                    break
-                                }
                                 val change = event.changes.firstOrNull { it.id == pointerId } ?: break
                                 if (!change.pressed) {
-                                    cancelled = change.isConsumed
+                                    cancelled = !change.changedToUp()
                                     break
                                 }
                                 if (spec.swipeUpAction != null) {
