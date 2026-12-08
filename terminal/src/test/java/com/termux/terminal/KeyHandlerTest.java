@@ -117,6 +117,14 @@ public class KeyHandlerTest extends TestCase {
 
 		// Back tab.
 		assertKeysEquals("\033[Z", KeyHandler.getCode(KeyEvent.KEYCODE_TAB, KeyHandler.KEYMOD_SHIFT, false, false));
+		assertKeysEquals("\033\011", KeyHandler.getCode(KeyEvent.KEYCODE_TAB, KeyHandler.KEYMOD_ALT, false, false));
+		assertKeysEquals("\033\033[Z", KeyHandler.getCode(KeyEvent.KEYCODE_TAB, KeyHandler.KEYMOD_SHIFT | KeyHandler.KEYMOD_ALT, false, false));
+
+		// PageUp / PageDown with modifiers.
+		assertKeysEquals("\033[5~", KeyHandler.getCode(KeyEvent.KEYCODE_PAGE_UP, 0, false, false));
+		assertKeysEquals("\033[6~", KeyHandler.getCode(KeyEvent.KEYCODE_PAGE_DOWN, 0, false, false));
+		assertKeysEquals("\033[5;2~", KeyHandler.getCode(KeyEvent.KEYCODE_PAGE_UP, KeyHandler.KEYMOD_SHIFT, false, false));
+		assertKeysEquals("\033[6;4~", KeyHandler.getCode(KeyEvent.KEYCODE_PAGE_DOWN, KeyHandler.KEYMOD_SHIFT | KeyHandler.KEYMOD_ALT, false, false));
 
 		// Arrow keys (up/down/right/left):
 		assertKeysEquals("\033[A", KeyHandler.getCode(KeyEvent.KEYCODE_DPAD_UP, 0, false, false));

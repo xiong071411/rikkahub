@@ -65,6 +65,33 @@ public class TerminalTest extends TerminalTestCase {
 		assertEquals("\033[<0;10;10m", mOutput.getOutputAndClear());
 	}
 
+	public void testMouseTrackingAnyEventAndTmuxModeSwitch() {
+		withTerminalSized(20, 10);
+		assertFalse(mTerminal.isMouseTrackingActive());
+
+		// 模拟 tmux 3.2a 开启 mouse on，随后窗格切换为 DECSET 1003 (MODE_MOUSE_ALL)
+		enterString("\033[?1006h\033[?1002h");
+		assertTrue(mTerminal.isMouseTrackingActive());
+		enterString("\033[?1002l\033[?1006h\033[?1003h");
+		assertTrue(mTerminal.isMouseTrackingActive());
+
+		mTerminal.sendMouseEvent(TerminalEmulator.MOUSE_WHEELUP_BUTTON, 5, 6, true);
+		assertEquals("\033[<64;5;6M", mOutput.getOutputAndClear());
+		mTerminal.sendMouseEvent(TerminalEmulator.MOUSE_WHEELDOWN_BUTTON, 5, 6, true);
+		assertEquals("\033[<65;5;6M", mOutput.getOutputAndClear());
+		mTerminal.sendMouseEvent(TerminalEmulator.MOUSE_LEFT_BUTTON_MOVED, 7, 8, true);
+		assertEquals("\033[<32;7;8M", mOutput.getOutputAndClear());
+
+		enterString("\033[?1003l");
+		assertFalse(mTerminal.isMouseTrackingActive());
+
+		// 强制 SGR 滚轮发送在未开启鼠标模式时也应输出合法 SGR 序列
+		mTerminal.sendSgrMouseWheel(true, 0, 100);
+		assertEquals("\033[<64;1;10M", mOutput.getOutputAndClear());
+		mTerminal.sendSgrMouseWheel(false, 25, 2);
+		assertEquals("\033[<65;20;2M", mOutput.getOutputAndClear());
+	}
+
 	public void testNormalization() throws UnsupportedEncodingException {
 		// int lowerCaseN = 0x006E;
 		// int combiningTilde = 0x0303;

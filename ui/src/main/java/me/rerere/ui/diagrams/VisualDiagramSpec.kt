@@ -4,6 +4,7 @@ import androidx.compose.runtime.Immutable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -24,6 +25,7 @@ data class VisualDiagramPoint(val x: Float, val y: Float)
 enum class VisualDiagramColor {
     TEXT,
     MUTED,
+    SURFACE,
     PRIMARY,
     SECONDARY,
     TERTIARY,
@@ -83,6 +85,8 @@ sealed interface VisualDiagramElement {
         val fillColor: VisualDiagramColor?,
         val strokeWidth: Float,
         val dashed: Boolean,
+        val label: String? = null,
+        val labelColor: VisualDiagramColor = VisualDiagramColor.TEXT,
     ) : VisualDiagramElement
 
     data class Rectangle(
@@ -94,6 +98,8 @@ sealed interface VisualDiagramElement {
         val fillColor: VisualDiagramColor?,
         val strokeWidth: Float,
         val dashed: Boolean,
+        val label: String? = null,
+        val labelColor: VisualDiagramColor = VisualDiagramColor.TEXT,
     ) : VisualDiagramElement
 
     data class Circle(
@@ -103,6 +109,8 @@ sealed interface VisualDiagramElement {
         val fillColor: VisualDiagramColor?,
         val strokeWidth: Float,
         val dashed: Boolean,
+        val label: String? = null,
+        val labelColor: VisualDiagramColor = VisualDiagramColor.TEXT,
     ) : VisualDiagramElement
 
     data class Label(
@@ -145,9 +153,11 @@ private fun parseElement(element: JsonElement, width: Float, height: Float): Vis
                 points = points.map { it.point(width, height) },
                 closed = closed,
                 color = color,
-                fillColor = obj.colorOrNull("fill"),
+                fillColor = obj.fillColorOrNull("fill"),
                 strokeWidth = strokeWidth,
                 dashed = dashed,
+                label = obj.optionalLabel(),
+                labelColor = obj.color("labelColor", VisualDiagramColor.TEXT),
             )
         }
 
@@ -169,9 +179,11 @@ private fun parseElement(element: JsonElement, width: Float, height: Float): Vis
                 width = rectWidth,
                 height = rectHeight,
                 color = color,
-                fillColor = obj.colorOrNull("fill"),
+                fillColor = obj.fillColorOrNull("fill"),
                 strokeWidth = strokeWidth,
                 dashed = dashed,
+                label = obj.optionalLabel(),
+                labelColor = obj.color("labelColor", VisualDiagramColor.TEXT),
             )
         }
 
@@ -184,9 +196,11 @@ private fun parseElement(element: JsonElement, width: Float, height: Float): Vis
                 width = width,
                 height = height,
                 color = color,
-                fillColor = obj.colorOrNull("fill"),
+                fillColor = obj.fillColorOrNull("fill"),
                 strokeWidth = strokeWidth,
                 dashed = dashed,
+                label = obj.optionalLabel(),
+                labelColor = obj.color("labelColor", VisualDiagramColor.TEXT),
             )
         }
 
@@ -203,9 +217,11 @@ private fun parseElement(element: JsonElement, width: Float, height: Float): Vis
                 width = width,
                 height = height,
                 color = color,
-                fillColor = obj.colorOrNull("fill"),
+                fillColor = obj.fillColorOrNull("fill"),
                 strokeWidth = strokeWidth,
                 dashed = dashed,
+                label = obj.optionalLabel(),
+                labelColor = obj.color("labelColor", VisualDiagramColor.TEXT),
             )
         }
 
@@ -242,6 +258,8 @@ private fun makeCircle(
     fillColor: VisualDiagramColor?,
     strokeWidth: Float,
     dashed: Boolean,
+    label: String? = null,
+    labelColor: VisualDiagramColor = VisualDiagramColor.TEXT,
 ): VisualDiagramElement.Circle {
     require(radius.isFinite() && radius > 0f)
     require(center.x - radius >= 0f && center.x + radius <= width)
@@ -253,6 +271,8 @@ private fun makeCircle(
         fillColor = fillColor,
         strokeWidth = strokeWidth,
         dashed = dashed,
+        label = label,
+        labelColor = labelColor,
     )
 }
 
@@ -324,15 +344,28 @@ private fun requirePoint(x: Float, y: Float, width: Float, height: Float) {
     require(x.isFinite() && y.isFinite() && x in 0f..width && y in 0f..height)
 }
 
-private fun JsonObject.color(key: String, default: VisualDiagramColor): VisualDiagramColor =
-    this[key]?.let { parseColor((it as? JsonPrimitive)?.contentOrNull ?: error("$key must be a color")) } ?: default
+private fun JsonObject.optionalLabel(): String? =
+    string("label")?.trim()?.take(160)?.takeIf(String::isNotEmpty)
 
-private fun JsonObject.colorOrNull(key: String): VisualDiagramColor? =
-    this[key]?.let { parseColor((it as? JsonPrimitive)?.contentOrNull ?: error("$key must be a color")) }
+private fun JsonObject.color(key: String, default: VisualDiagramColor): VisualDiagramColor {
+    val element = this[key] ?: return default
+    if (element is JsonNull) return default
+    return parseColor((element as? JsonPrimitive)?.contentOrNull ?: error("$key must be a color"))
+}
+
+private fun JsonObject.fillColorOrNull(key: String): VisualDiagramColor? {
+    val element = this[key] ?: return null
+    if (element is JsonNull) return null
+    val raw = (element as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull?.trim()?.lowercase()
+        ?: error("$key must be a color")
+    if (raw.isEmpty() || raw == "none" || raw == "transparent") return null
+    return parseColor(raw)
+}
 
 private fun parseColor(value: String): VisualDiagramColor = when (value.lowercase()) {
     "text" -> VisualDiagramColor.TEXT
     "muted" -> VisualDiagramColor.MUTED
+    "surface", "background" -> VisualDiagramColor.SURFACE
     "primary" -> VisualDiagramColor.PRIMARY
     "secondary" -> VisualDiagramColor.SECONDARY
     "tertiary" -> VisualDiagramColor.TERTIARY

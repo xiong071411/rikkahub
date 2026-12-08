@@ -57,15 +57,7 @@ internal class WorkspaceTerminalSessionClient(
     }
 
     override fun onPasteTextFromClipboard(session: TerminalSession) {
-        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        val text = clipboard.primaryClip
-            ?.takeIf { it.itemCount > 0 }
-            ?.getItemAt(0)
-            ?.coerceToText(context)
-            ?.toString()
-            ?: return
-        val bytes = text.toByteArray()
-        session.write(bytes, 0, bytes.size)
+        pasteClipboardToTerminal(context, session)
     }
 
     override fun onBell(session: TerminalSession) = Unit
@@ -110,14 +102,43 @@ internal class WorkspaceTerminalSessionClient(
     }
 }
 
+internal fun pasteClipboardToTerminal(context: Context, session: TerminalSession) {
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    val text = clipboard.primaryClip
+        ?.takeIf { it.itemCount > 0 }
+        ?.getItemAt(0)
+        ?.coerceToText(context)
+        ?.toString()
+        ?: return
+    val emulator = session.emulator
+    if (emulator != null) {
+        emulator.paste(text)
+    } else {
+        val bytes = text.toByteArray()
+        session.write(bytes, 0, bytes.size)
+    }
+}
+
 internal class WorkspaceTerminalViewClient(
     private val context: Context,
 ) : TerminalViewClient {
     var terminalView: TerminalView? = null
-    var controlDown: Boolean = false
-    var altDown: Boolean = false
+    var modifierState: TerminalModifierState = TerminalModifierState()
+    var onModifierConsumed: () -> Unit = {}
+    var onScaleStep: (Int) -> Unit = {}
+    var isDispatchingExtraKey: Boolean = false
 
-    override fun onScale(scale: Float): Float = scale.coerceIn(0.8f, 1.25f)
+    override fun onScale(scale: Float): Float = when {
+        scale >= 1.12f -> {
+            onScaleStep(1)
+            1.0f
+        }
+        scale <= 0.89f -> {
+            onScaleStep(-1)
+            1.0f
+        }
+        else -> scale
+    }
 
     override fun onSingleTapUp(e: MotionEvent) {
         if (openUrlAtTap(e)) return
@@ -197,21 +218,31 @@ internal class WorkspaceTerminalViewClient(
 
     override fun copyModeChanged(copyMode: Boolean) = Unit
 
-    override fun onKeyDown(keyCode: Int, e: KeyEvent, session: TerminalSession): Boolean = false
+    override fun onKeyDown(keyCode: Int, e: KeyEvent, session: TerminalSession): Boolean {
+        if (!isDispatchingExtraKey && !KeyEvent.isModifierKey(keyCode) && modifierState.hasOneShotToConsume()) {
+            terminalView?.post { onModifierConsumed() }
+        }
+        return false
+    }
 
     override fun onKeyUp(keyCode: Int, e: KeyEvent): Boolean = false
 
     override fun onLongPress(event: MotionEvent): Boolean = false
 
-    override fun readControlKey(): Boolean = controlDown
+    override fun readControlKey(): Boolean = modifierState.isActive(TerminalModifierKey.CTRL)
 
-    override fun readAltKey(): Boolean = altDown
+    override fun readAltKey(): Boolean = modifierState.isActive(TerminalModifierKey.ALT)
 
-    override fun readShiftKey(): Boolean = false
+    override fun readShiftKey(): Boolean = modifierState.isActive(TerminalModifierKey.SHIFT)
 
     override fun readFnKey(): Boolean = false
 
-    override fun onCodePoint(codePoint: Int, ctrlDown: Boolean, session: TerminalSession): Boolean = false
+    override fun onCodePoint(codePoint: Int, ctrlDown: Boolean, session: TerminalSession): Boolean {
+        if (!isDispatchingExtraKey && modifierState.hasOneShotToConsume()) {
+            terminalView?.post { onModifierConsumed() }
+        }
+        return false
+    }
 
     override fun onEmulatorSet() = Unit
 

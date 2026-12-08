@@ -227,9 +227,9 @@ public final class KeyHandler {
                 return transformForModifiers("\033[3", keyMode, '~');
 
             case KEYCODE_PAGE_UP:
-                return "\033[5~";
+                return transformForModifiers("\033[5", keyMode, '~');
             case KEYCODE_PAGE_DOWN:
-                return "\033[6~";
+                return transformForModifiers("\033[6", keyMode, '~');
             case KEYCODE_DEL:
                 String prefix = ((keyMode & KEYMOD_ALT) == 0) ? "" : "\033";
                 // Just do what xterm and gnome-terminal does:
@@ -245,8 +245,9 @@ public final class KeyHandler {
                 // combining accent to be written):
                 return ((keyMode & KEYMOD_CTRL) == 0) ? null : "\0";
             case KEYCODE_TAB:
-                // This is back-tab when shifted:
-                return (keyMode & KEYMOD_SHIFT) == 0 ? "\011" : "\033[Z";
+                // This is back-tab when shifted, with optional Alt prefix:
+                String tabCode = (keyMode & KEYMOD_SHIFT) == 0 ? "\011" : "\033[Z";
+                return (keyMode & KEYMOD_ALT) == 0 ? tabCode : ("\033" + tabCode);
             case KEYCODE_ENTER:
                 return ((keyMode & KEYMOD_ALT) == 0) ? "\r" : "\033\r";
 
