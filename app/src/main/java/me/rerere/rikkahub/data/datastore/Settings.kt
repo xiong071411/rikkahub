@@ -196,6 +196,7 @@ data class DisplaySetting(
     val sendOnEnter: Boolean = false,
     val chatScrollMode: ChatScrollMode = ChatScrollMode.FOLLOW_REPLY,
     val swipeToConversationMap: Boolean = true,
+    val enableReadingResume: Boolean = true,
     val enableLatexRendering: Boolean = true,
     val enableFunctionPlotRendering: Boolean = true,
     val enableChemicalStructureRendering: Boolean = true,

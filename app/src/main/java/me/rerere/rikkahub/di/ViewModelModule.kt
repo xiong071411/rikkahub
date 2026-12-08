@@ -42,6 +42,7 @@ val viewModelModule = module {
             favoriteRepository = get(),
             backgroundShellManager = get(),
             draftStore = get(),
+            readingProgressStore = get(),
             appScope = get(),
         )
     }

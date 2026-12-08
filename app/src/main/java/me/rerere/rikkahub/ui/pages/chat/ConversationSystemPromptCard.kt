@@ -31,6 +31,7 @@ import me.rerere.rikkahub.R
 fun ConversationSystemPromptButton(
     customSystemPrompt: String?,
     onSystemPromptChange: (String?) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     // 提示词可能很大，不放进 saved state 以免触发 TransactionTooLargeException
@@ -39,7 +40,7 @@ fun ConversationSystemPromptButton(
     }
 
     Column(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         TextButton(

@@ -161,7 +161,7 @@ jobs:
       - name: Test app sync, image rotation and settings recovery
         run: |
           chmod +x gradlew
-          ./gradlew :app:testCoexistNormalDebugUnitTest --tests '*Sync*' --tests '*MemoryRepositoryTest' --tests '*MemoryConsolidat*' --tests '*MemoryPromptTest' --tests '*ChatInputStateTest' --tests '*MarkdownUtilsTest' --tests '*BatchImageRotation*' --tests '*ConversationToolsTest' --tests '*SettingsStoreTest' --tests '*WorkspaceTerminalControlsTest' \
+          ./gradlew :app:testCoexistNormalDebugUnitTest --tests '*Sync*' --tests '*MemoryRepositoryTest' --tests '*MemoryConsolidat*' --tests '*MemoryPromptTest' --tests '*ChatInputStateTest' --tests '*MarkdownUtilsTest' --tests '*BatchImageRotation*' --tests '*ConversationToolsTest' --tests '*SettingsStoreTest' --tests '*WorkspaceTerminalControlsTest' --tests '*MessageBlockParserTest' --tests '*ChatFlatListModelTest' --tests '*ChatReadingProgressStoreTest' \
             --max-workers=2 --no-parallel -Pkotlin.compiler.execution.strategy=in-process \
             '-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8' --stacktrace
 

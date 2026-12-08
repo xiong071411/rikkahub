@@ -25,6 +25,7 @@ import me.rerere.ai.ui.limitContext
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.ai.prompts.CHEMICAL_STRUCTURE_PROMPT
 import me.rerere.rikkahub.data.ai.prompts.FUNCTION_PLOT_PROMPT
+import me.rerere.rikkahub.data.ai.prompts.MESSAGE_BLOCKS_PROMPT
 import me.rerere.rikkahub.data.ai.prompts.VISUAL_DIAGRAM_PROMPT
 import me.rerere.rikkahub.data.ai.prompts.buildMemoryPrompt
 import me.rerere.rikkahub.data.ai.tools.ChatToolFactory
@@ -276,6 +277,11 @@ class ChatRequestFactory(
                 if (turn.settings.displaySetting.enableChemicalStructureRendering) {
                     appendLine()
                     append(CHEMICAL_STRUCTURE_PROMPT)
+                }
+
+                if (assistant.enableMessageBlocks) {
+                    appendLine()
+                    append(MESSAGE_BLOCKS_PROMPT)
                 }
 
                 // 记忆

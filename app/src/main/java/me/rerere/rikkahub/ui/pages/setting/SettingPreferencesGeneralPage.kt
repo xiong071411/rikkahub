@@ -169,6 +169,12 @@ fun SettingPreferencesGeneralPage(vm: SettingVM = koinViewModel()) {
                         supportingContent = { Text(stringResource(R.string.setting_display_page_swipe_to_conversation_map_desc)) },
                         headlineContent = { Text(stringResource(R.string.setting_display_page_swipe_to_conversation_map_title)) },
                     )
+                    switchItem(
+                        checked = displaySetting.enableReadingResume,
+                        onCheckedChange = { updateDisplaySetting(displaySetting.copy(enableReadingResume = it)) },
+                        supportingContent = { Text("退出浏览中的长消息后，再次进入会话时在输入框上方显示一键回到上次位置的胶囊") },
+                        headlineContent = { Text("断点续读提示") },
+                    )
                 }
             }
 

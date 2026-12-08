@@ -125,14 +125,15 @@ private fun MessageNode.isAnchorable(): Boolean {
 internal fun ChatScrollAnchorState.rememberLastNodeMinHeight(
     listState: LazyListState,
     nodes: List<MessageNode>,
+    flatModel: ChatFlatListModel,
     bottomKey: Any,
 ): IntState {
     val minHeight = remember { mutableIntStateOf(0) }
-    val currentNodes by rememberUpdatedState(nodes)
+    val currentFlatModel by rememberUpdatedState(flatModel)
     val anchorIndex by remember {
-        derivedStateOf { nodeId?.let { id -> currentNodes.indexOfFirst { it.id == id } } ?: -1 }
+        derivedStateOf { nodeId?.let { id -> currentFlatModel.nodeFirstFlatIndex[id] } ?: -1 }
     }
-    val lastNodeIndex by remember { derivedStateOf { currentNodes.lastIndex } }
+    val lastNodeIndex by remember { derivedStateOf { currentFlatModel.items.lastIndex } }
     val peekPx = with(LocalDensity.current) { AnchorPeekHeight.roundToPx() }
     val currentPeekPx by rememberUpdatedState(peekPx)
     // 锚点 item 停在顶部时的滚动偏移：消息超过露出高度的部分滚到上面去
@@ -154,7 +155,7 @@ internal fun ChatScrollAnchorState.rememberLastNodeMinHeight(
             withFrameNanos {}
             withFrameNanos {}
             if (followReply) {
-                listState.requestScrollToItem(currentNodes.lastIndex + 10)
+                listState.requestScrollToItem(currentFlatModel.items.lastIndex + 10)
                 return@LaunchedEffect
             }
             val index = anchorIndex

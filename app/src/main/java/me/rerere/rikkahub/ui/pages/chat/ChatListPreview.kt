@@ -1,6 +1,7 @@
 package me.rerere.rikkahub.ui.pages.chat
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +16,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -33,6 +35,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.stringResource
@@ -69,6 +72,7 @@ import me.rerere.rikkahub.data.datastore.getAssistantById
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
+import me.rerere.rikkahub.ui.components.message.MessageBlockParser
 import me.rerere.rikkahub.ui.components.ui.AutoAIIcon
 import me.rerere.rikkahub.ui.components.ui.UIAvatar
 import me.rerere.rikkahub.utils.plus
@@ -86,9 +90,9 @@ import kotlin.uuid.Uuid
 private data class PreviewRound(
     // 这一轮第一个节点的 id，用作列表 key
     val id: Uuid,
-    // 点击跳转的目标，取这一轮第一个节点
-    val firstIndex: Int,
-    val lastIndex: Int,
+    // 这一轮在拍平聊天列表里的起止下标，点击卡片跳到 firstFlatIndex
+    val firstFlatIndex: Int,
+    val lastFlatIndex: Int,
     val user: UIMessage?,
     val reply: UIMessage?,
     // 去掉 Markdown 标记、折叠空白后的纯文本，搜索和摘要都用它
@@ -98,12 +102,37 @@ private data class PreviewRound(
     val favorite: Boolean,
     // 压缩检查点单独成一张卡片，userText 是摘要
     val checkpoint: Boolean,
+    // 助手长回复解析出的逻辑消息块目录（未分块时为空）
+    val blocks: List<MessageBlockNavEntry> = emptyList(),
 ) {
     fun matches(query: String): Boolean =
-        userText.contains(query, ignoreCase = true) || replyText.contains(query, ignoreCase = true)
+        userText.contains(query, ignoreCase = true) ||
+            replyText.contains(query, ignoreCase = true) ||
+            blocks.any { it.matchesQuery(query) }
 }
 
-private fun List<MessageNode>.toPreviewRounds(): List<PreviewRound> {
+private fun MessageBlockNavEntry.matchesQuery(query: String): Boolean =
+    title.contains(query, ignoreCase = true) ||
+        previewText.contains(query, ignoreCase = true) ||
+        rawContent.contains(query, ignoreCase = true)
+
+/** 概览列表的扁平条目：轮次卡片 + 展开的消息块目录行，让地图滚动也能精准定位到当前消息块。 */
+private sealed interface PreviewListRow {
+    val key: String
+
+    data class RoundRow(val round: PreviewRound) : PreviewListRow {
+        override val key: String = "round:${round.id}"
+    }
+
+    data class BlockRow(
+        val roundId: Uuid,
+        val block: MessageBlockNavEntry,
+    ) : PreviewListRow {
+        override val key: String = "block:${block.nodeId}:${block.partIndex}:${block.blockIndex}"
+    }
+}
+
+private fun List<MessageNode>.toPreviewRounds(flatModel: ChatFlatListModel): List<PreviewRound> {
     val groups = mutableListOf<MutableList<IndexedValue<MessageNode>>>()
     forEachIndexed { index, node ->
         // 检查点本身是 USER 消息会自己开一组；它后面的节点也要另起一组，不能并进检查点卡片
@@ -116,10 +145,15 @@ private fun List<MessageNode>.toPreviewRounds(): List<PreviewRound> {
     return groups.map { group ->
         val user = group.first().value.currentMessage.takeIf { it.role == MessageRole.USER }
         val replies = group.map { it.value.currentMessage }.filter { it.role != MessageRole.USER }
+        val firstNode = group.first().value
+        val lastNode = group.last().value
+        val firstFlat = flatModel.nodeFirstFlatIndex[firstNode.id] ?: group.first().index
+        val lastFlat = flatModel.nodeLastFlatIndex[lastNode.id] ?: group.last().index
+        val blocks = group.flatMap { (_, node) -> flatModel.blocksByNodeId[node.id].orEmpty() }
         PreviewRound(
-            id = group.first().value.id,
-            firstIndex = group.first().index,
-            lastIndex = group.last().index,
+            id = firstNode.id,
+            firstFlatIndex = firstFlat,
+            lastFlatIndex = lastFlat,
             user = user,
             reply = replies.lastOrNull(),
             userText = user?.toPreviewText().orEmpty(),
@@ -127,18 +161,20 @@ private fun List<MessageNode>.toPreviewRounds(): List<PreviewRound> {
             replyParts = replies.flatMap { it.parts },
             favorite = group.any { it.value.isFavorite },
             checkpoint = user?.isContextCheckpoint == true,
+            blocks = blocks,
         )
     }
 }
 
 /**
- * 消息概览：聊天页左滑进入，每轮对话一张卡片，点击跳到对应位置。
+ * 消息概览：聊天页左滑进入，每轮对话一张卡片，含分块的长回复下方展示紧凑消息块目录，点击精准跳到对应位置。
  * [chatListState] 用来标出当前阅读位置，并在打开时把它滚到可见范围内。
  */
 @Composable
 internal fun ChatListPreview(
     innerPadding: PaddingValues,
     conversation: Conversation,
+    flatModel: ChatFlatListModel,
     chatListState: LazyListState,
     listState: LazyListState,
     settings: Settings,
@@ -151,14 +187,43 @@ internal fun ChatListPreview(
     // 长对话里逐条做正则清洗很慢，放到后台算；没算完时为 null。
     // 生成中节点每个 chunk 都在变，conflate 掉中间状态，只算最新的
     val nodes by rememberUpdatedState(conversation.messageNodes)
+    val currentFlatModel by rememberUpdatedState(flatModel)
     val loadedRounds by produceState<List<PreviewRound>?>(initialValue = null) {
-        snapshotFlow { nodes }
+        snapshotFlow { nodes to currentFlatModel }
             .conflate()
-            .collect { value = withContext(Dispatchers.Default) { it.toPreviewRounds() } }
+            .collect { (nodeList, model) ->
+                value = withContext(Dispatchers.Default) { nodeList.toPreviewRounds(model) }
+            }
     }
     val rounds = loadedRounds.orEmpty()
-    val filtered = remember(rounds, query) {
-        if (query.isEmpty()) rounds else rounds.filter { it.matches(query) }
+    val filteredRows = remember(rounds, query) {
+        buildList {
+            for (round in rounds) {
+                if (query.isEmpty()) {
+                    add(PreviewListRow.RoundRow(round))
+                    round.blocks.forEach { block ->
+                        add(PreviewListRow.BlockRow(round.id, block))
+                    }
+                } else if (round.matches(query)) {
+                    add(PreviewListRow.RoundRow(round))
+                    val matchingBlocks = round.blocks.filter { it.matchesQuery(query) }
+                    matchingBlocks.forEach { block ->
+                        add(PreviewListRow.BlockRow(round.id, block))
+                    }
+                }
+            }
+        }
+    }
+    val totalNavigationTargets = remember(rounds) {
+        rounds.sumOf { if (it.blocks.isNotEmpty()) it.blocks.size else 1 }
+    }
+    val filteredNavigationTargets = remember(filteredRows, query) {
+        if (query.isEmpty()) {
+            totalNavigationTargets
+        } else {
+            val matchedBlockCount = filteredRows.count { it is PreviewListRow.BlockRow }
+            if (matchedBlockCount > 0) matchedBlockCount else filteredRows.count { it is PreviewListRow.RoundRow }
+        }
     }
 
     val assistant = remember(settings.assistants, conversation.assistantId) {
@@ -169,14 +234,30 @@ internal fun ChatListPreview(
     }
 
     // 打开时的阅读位置；概览期间聊天列表不动，记一次就够
-    val currentIndex = remember { chatListState.firstVisibleItemIndex }
-    // listState 由外部持有（顶栏胶囊要读它），每次打开都重新定位：停在当前轮的前一轮，让上面露出一点上下文。
-    // 要等卡片算出来、列表里有内容之后才能滚
+    val currentFlatIndex = remember { chatListState.firstVisibleItemIndex }
+    val activeBlock = remember(currentFlatIndex, flatModel) {
+        flatModel.findActiveBlock(currentFlatIndex)
+    }
+    // listState 由外部持有（顶栏胶囊要读它），每次打开都重新定位：优先停在当前消息块前一项，让上面露出上下文。
     val loaded = loadedRounds != null
     LaunchedEffect(loaded) {
         if (!loaded) return@LaunchedEffect
-        val currentRound = rounds.indexOfFirst { currentIndex in it.firstIndex..it.lastIndex }
-        listState.scrollToItem((currentRound - 1).coerceAtLeast(0))
+        val activeRowIndex = when {
+            activeBlock != null -> filteredRows.indexOfFirst {
+                it is PreviewListRow.BlockRow &&
+                    it.block.nodeId == activeBlock.nodeId &&
+                    it.block.partIndex == activeBlock.partIndex &&
+                    it.block.blockIndex == activeBlock.blockIndex
+            }
+
+            else -> filteredRows.indexOfFirst {
+                it is PreviewListRow.RoundRow &&
+                    currentFlatIndex in it.round.firstFlatIndex..it.round.lastFlatIndex
+            }
+        }
+        if (activeRowIndex >= 0) {
+            listState.scrollToItem((activeRowIndex - 1).coerceAtLeast(0))
+        }
     }
     // 搜索框固定在列表外，滚到中间时改搜索词，结果要从头看
     LaunchedEffect(listState) {
@@ -199,7 +280,7 @@ internal fun ChatListPreview(
                 .topFadingEdge(listTop)
                 .hazeSource(state = hazeState),
         ) {
-            if (loaded && filtered.isEmpty()) {
+            if (loaded && filteredRows.isEmpty()) {
                 item(key = PreviewEmptyKey) {
                     Column(
                         modifier = Modifier
@@ -223,35 +304,57 @@ internal fun ChatListPreview(
                 }
             }
 
-            items(items = filtered, key = { it.id }) { round ->
-                if (round.checkpoint) {
-                    PreviewCheckpointCard(
-                        round = round,
-                        query = query,
-                        isCurrent = currentIndex in round.firstIndex..round.lastIndex,
-                        onClick = { onJumpToMessage(round.firstIndex) },
-                        modifier = Modifier.animateItem(),
-                    )
-                    return@items
+            items(items = filteredRows, key = { it.key }) { row ->
+                when (row) {
+                    is PreviewListRow.RoundRow -> {
+                        val round = row.round
+                        val isCurrentRound = activeBlock == null &&
+                            currentFlatIndex in round.firstFlatIndex..round.lastFlatIndex
+                        if (round.checkpoint) {
+                            PreviewCheckpointCard(
+                                round = round,
+                                query = query,
+                                isCurrent = isCurrentRound,
+                                onClick = { onJumpToMessage(round.firstFlatIndex) },
+                                modifier = Modifier.animateItem(),
+                            )
+                        } else {
+                            val reply = round.reply
+                            PreviewRoundCard(
+                                round = round,
+                                query = query,
+                                assistant = assistant,
+                                model = reply?.let { it.modelId?.let(modelById::get) ?: it.snapshotModel() },
+                                isCurrent = isCurrentRound,
+                                onClick = { onJumpToMessage(round.firstFlatIndex) },
+                                modifier = Modifier.animateItem(),
+                            )
+                        }
+                    }
+
+                    is PreviewListRow.BlockRow -> {
+                        val block = row.block
+                        val isCurrentBlock = activeBlock != null &&
+                            activeBlock.nodeId == block.nodeId &&
+                            activeBlock.partIndex == block.partIndex &&
+                            activeBlock.blockIndex == block.blockIndex
+                        PreviewMessageBlockCard(
+                            block = block,
+                            query = query,
+                            isCurrent = isCurrentBlock,
+                            onClick = { onJumpToMessage(block.flatIndex) },
+                            modifier = Modifier.animateItem(),
+                        )
+                    }
                 }
-                val reply = round.reply
-                PreviewRoundCard(
-                    round = round,
-                    query = query,
-                    assistant = assistant,
-                    model = reply?.let { it.modelId?.let(modelById::get) ?: it.snapshotModel() },
-                    isCurrent = currentIndex in round.firstIndex..round.lastIndex,
-                    onClick = { onJumpToMessage(round.firstIndex) },
-                    modifier = Modifier.animateItem(),
-                )
             }
         }
 
         PreviewSearchBar(
             query = searchQuery,
             onQueryChange = { searchQuery = it },
-            resultCount = filtered.size,
-            totalCount = rounds.size,
+            resultCount = filteredNavigationTargets,
+            totalCount = totalNavigationTargets,
             modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = searchBarTop),
         )
     }
@@ -389,12 +492,23 @@ private fun PreviewRoundCard(
                 }
             }
 
-            // 助手回复：两行，前面带模型图标区分角色
+            // 助手回复：两行，前面带模型图标区分角色；若已拆分为消息块则在卡片内显示块数量提示
             if (round.reply != null && (round.replyText.isNotEmpty() || round.replyParts.hasAttachmentSummary())) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     PreviewReplyAvatar(assistant = assistant, model = model)
                     Box(modifier = Modifier.weight(1f)) {
-                        if (round.replyText.isNotEmpty()) {
+                        if (round.blocks.isNotEmpty() && query.isEmpty()) {
+                            Text(
+                                text = "共 ${round.blocks.size} 个消息块，点下方目录直达",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        } else if (round.replyText.isNotEmpty()) {
                             HighlightedSnippet(
                                 text = round.replyText,
                                 query = query,
@@ -407,6 +521,84 @@ private fun PreviewRoundCard(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * 消息地图中的单个消息块目录项：缩进排在对应轮次卡片下方，点击精准跳到该块标题头。
+ */
+@Composable
+private fun PreviewMessageBlockCard(
+    block: MessageBlockNavEntry,
+    query: String,
+    isCurrent: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val snippetSource = remember(block.previewText, block.rawContent, query) {
+        if (query.isNotEmpty() && !block.previewText.contains(query, ignoreCase = true)) {
+            block.rawContent
+                .replace(CodeFenceRegex, " ")
+                .replace(HeadingRegex, "")
+                .replace(QuoteRegex, "")
+                .replace(EmphasisRegex, "")
+                .replace(WhitespaceRegex, " ")
+                .trim()
+        } else {
+            block.previewText
+        }
+    }
+    Surface(
+        onClick = onClick,
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(start = 12.dp),
+        shape = MaterialTheme.shapes.medium,
+        color = if (isCurrent) colors.primaryContainer.copy(alpha = 0.45f) else colors.surfaceContainerLow,
+        border = if (isCurrent) BorderStroke(1.5.dp, colors.primary) else null,
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (isCurrent) colors.primary else colors.secondaryContainer)
+                        .padding(horizontal = 6.dp, vertical = 1.dp),
+                ) {
+                    Text(
+                        text = "${block.globalBlockIndex + 1}/${block.totalBlocksInMessage}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isCurrent) colors.onPrimary else colors.onSecondaryContainer,
+                        maxLines = 1,
+                    )
+                }
+                Box(modifier = Modifier.weight(1f)) {
+                    HighlightedSnippet(
+                        text = block.title,
+                        query = query,
+                        maxLines = 1,
+                        style = MaterialTheme.typography.titleSmallEmphasized,
+                        color = colors.onSurface,
+                    )
+                }
+            }
+            if (snippetSource.isNotEmpty()) {
+                HighlightedSnippet(
+                    text = snippetSource,
+                    query = query,
+                    maxLines = 1,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
             }
         }
     }
@@ -599,7 +791,7 @@ private val QuoteRegex = Regex("(?m)^\\s{0,3}>\\s?")
 private val EmphasisRegex = Regex("\\*\\*|__|~~")
 private val WhitespaceRegex = Regex("\\s+")
 
-private fun UIMessage.toPreviewText(): String = toText()
+private fun UIMessage.toPreviewText(): String = MessageBlockParser.stripExplicitMarkers(toText())
     .replace(CodeFenceRegex, " ")
     .replace(HeadingRegex, "")
     .replace(QuoteRegex, "")

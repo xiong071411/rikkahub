@@ -1,16 +1,24 @@
 package me.rerere.rikkahub.ui.pages.chat
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -25,9 +33,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.util.fastCoerceAtLeast
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import me.rerere.hugeicons.HugeIcons
@@ -35,7 +44,10 @@ import me.rerere.hugeicons.stroke.ArrowDown01
 import me.rerere.hugeicons.stroke.ArrowDownDouble
 import me.rerere.hugeicons.stroke.ArrowUp01
 import me.rerere.hugeicons.stroke.ArrowUpDouble
+import me.rerere.hugeicons.stroke.Book02
+import me.rerere.hugeicons.stroke.Cancel01
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.data.files.ChatReadingProgress
 import me.rerere.rikkahub.data.model.Conversation
 
 // 消息列表上浮着的小组件：底部的建议回复、侧边的快速跳转
@@ -77,8 +89,11 @@ internal fun BoxScope.MessageJumper(
     show: Boolean,
     onLeft: Boolean,
     scope: CoroutineScope,
-    state: LazyListState
+    state: LazyListState,
+    flatModel: ChatFlatListModel,
+    onUserJump: () -> Unit = {},
 ) {
+    val backToTopThresholdPx = with(LocalDensity.current) { 48.dp.roundToPx() }
     AnimatedVisibility(
         visible = show,
         modifier = Modifier.align(if (onLeft) Alignment.CenterStart else Alignment.CenterEnd),
@@ -95,6 +110,7 @@ internal fun BoxScope.MessageJumper(
         ) {
             Surface(
                 onClick = {
+                    onUserJump()
                     scope.launch {
                         state.scrollToItem(0)
                     }
@@ -114,12 +130,14 @@ internal fun BoxScope.MessageJumper(
             }
             Surface(
                 onClick = {
+                    onUserJump()
+                    val target = flatModel.findPreviousJumpTarget(
+                        firstVisibleItemIndex = state.firstVisibleItemIndex,
+                        firstVisibleItemScrollOffset = state.firstVisibleItemScrollOffset,
+                        minBackToTopOffsetPx = backToTopThresholdPx,
+                    )
                     scope.launch {
-                        state.animateScrollToItem(
-                            (state.firstVisibleItemIndex - 1).fastCoerceAtLeast(
-                                0
-                            )
-                        )
+                        state.animateScrollToItem(target)
                     }
                 },
                 shape = CircleShape,
@@ -137,8 +155,10 @@ internal fun BoxScope.MessageJumper(
             }
             Surface(
                 onClick = {
+                    onUserJump()
+                    val target = flatModel.findNextJumpTarget(state.firstVisibleItemIndex)
                     scope.launch {
-                        state.animateScrollToItem(state.firstVisibleItemIndex + 1)
+                        state.animateScrollToItem(target)
                     }
                 },
                 shape = CircleShape,
@@ -155,8 +175,10 @@ internal fun BoxScope.MessageJumper(
             }
             Surface(
                 onClick = {
+                    onUserJump()
                     scope.launch {
-                        state.scrollToItem(state.layoutInfo.totalItemsCount - 1)
+                        val lastIndex = (state.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                        state.scrollToItem(lastIndex)
                     }
                 },
                 shape = CircleShape,
@@ -170,6 +192,83 @@ internal fun BoxScope.MessageJumper(
                     modifier = Modifier
                         .padding(4.dp)
                 )
+            }
+        }
+    }
+}
+
+/**
+ * 输入框上方的“继续阅读”悬浮胶囊：进入含历史断点的长会话时显示，点击精准回到上次消息块。
+ */
+@Composable
+internal fun ReadingResumeBanner(
+    visible: Boolean,
+    progress: ChatReadingProgress?,
+    onResume: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    AnimatedVisibility(
+        visible = visible && progress != null,
+        enter = slideInVertically { it / 2 } + fadeIn(),
+        exit = slideOutVertically { it / 2 } + fadeOut(),
+        modifier = modifier,
+    ) {
+        val current = progress ?: return@AnimatedVisibility
+        val colors = MaterialTheme.colorScheme
+        val label = buildString {
+            append("继续阅读")
+            if (current.blockIndex >= 0 && current.blockCount > 0) {
+                append(" · ${current.blockIndex + 1}/${current.blockCount}")
+            }
+            if (current.blockTitle.isNotBlank()) {
+                append(" ${current.blockTitle}")
+            }
+        }
+        Surface(
+            onClick = onResume,
+            shape = CircleShape,
+            color = colors.secondaryContainer,
+            contentColor = colors.onSecondaryContainer,
+            tonalElevation = 4.dp,
+            shadowElevation = 2.dp,
+            border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.5f)),
+            modifier = Modifier
+                .padding(horizontal = 16.dp)
+                .widthIn(max = 360.dp),
+        ) {
+            Row(
+                modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = HugeIcons.Book02,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                    tint = colors.primary,
+                )
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable(onClick = onDismiss)
+                        .padding(4.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = HugeIcons.Cancel01,
+                        contentDescription = "关闭",
+                        modifier = Modifier.size(14.dp),
+                        tint = colors.onSecondaryContainer.copy(alpha = 0.75f),
+                    )
+                }
             }
         }
     }

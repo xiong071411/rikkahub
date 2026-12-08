@@ -41,6 +41,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -118,10 +119,29 @@ fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null) {
     val setting by vm.settings.collectAsStateWithLifecycle()
     val conversation by vm.conversation.collectAsStateWithLifecycle()
     val loadingJob by vm.conversationJob.collectAsStateWithLifecycle()
+    val sessionActivity by vm.sessionActivity.collectAsStateWithLifecycle()
     val processingStatus by vm.processingStatus.collectAsStateWithLifecycle()
     val currentChatModel by vm.currentChatModel.collectAsStateWithLifecycle()
     val assistant by vm.assistant.collectAsStateWithLifecycle()
     val errors by vm.errors.collectAsStateWithLifecycle()
+    val savedReadingProgress by vm.savedReadingProgress.collectAsStateWithLifecycle()
+    val collapsedBlockKeys by vm.collapsedBlockKeys.collectAsStateWithLifecycle()
+
+    val flatModel = remember(
+        conversation.messageNodes,
+        assistant,
+        loadingJob != null,
+        sessionActivity == SessionActivity.Compressing,
+        collapsedBlockKeys,
+    ) {
+        ChatFlatListModel.build(
+            nodes = conversation.messageNodes,
+            assistant = assistant,
+            loading = loadingJob != null,
+            compressing = sessionActivity == SessionActivity.Compressing,
+            collapsedBlockKeys = collapsedBlockKeys,
+        )
+    }
 
     // 新会话发出第一条消息前，跟随抽屉当前选中的文件夹（#2133）
     val drawerVm: ChatDrawerVM = koinViewModel(viewModelStoreOwner = LocalContext.current as ComponentActivity)
@@ -171,15 +191,16 @@ fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null) {
     }
 
     val chatListState = rememberLazyListState()
-    LaunchedEffect(nodeId, conversation.messageNodes.size) {
+    LaunchedEffect(nodeId, conversation.messageNodes.size, flatModel.items.size) {
         if (!vm.chatListInitialized && conversation.messageNodes.isNotEmpty()) {
             if (nodeId != null) {
-                val index = conversation.messageNodes.indexOfFirst { it.id == nodeId }
-                if (index >= 0) {
-                    chatListState.scrollToItem(index)
+                val targetIndex = flatModel.nodeFirstFlatIndex[nodeId]
+                    ?: conversation.messageNodes.indexOfFirst { it.id == nodeId }
+                if (targetIndex >= 0) {
+                    chatListState.scrollToItem(targetIndex)
                 }
             } else {
-                chatListState.requestScrollToItem(conversation.currentMessages.size + 5)
+                chatListState.requestScrollToItem(flatModel.items.size + 5)
             }
             vm.chatListInitialized = true
         }
@@ -201,9 +222,12 @@ fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null) {
                     onStartVoiceMode = startVoiceMode,
                     inputState = inputState,
                     loadingJob = loadingJob,
+                    sessionActivity = sessionActivity,
                     processingStatus = processingStatus,
                     setting = setting,
                     conversation = conversation,
+                    flatModel = flatModel,
+                    savedReadingProgress = savedReadingProgress,
                     drawerState = drawerState,
                     navController = navController,
                     vm = vm,
@@ -234,9 +258,12 @@ fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null) {
                     onStartVoiceMode = startVoiceMode,
                     inputState = inputState,
                     loadingJob = loadingJob,
+                    sessionActivity = sessionActivity,
                     processingStatus = processingStatus,
                     setting = setting,
                     conversation = conversation,
+                    flatModel = flatModel,
+                    savedReadingProgress = savedReadingProgress,
                     drawerState = drawerState,
                     navController = navController,
                     vm = vm,
@@ -261,10 +288,13 @@ private fun ChatPageContent(
     onStartVoiceMode: () -> Unit,
     inputState: ChatInputState,
     loadingJob: Job?,
+    sessionActivity: SessionActivity?,
     processingStatus: String? = null,
     setting: Settings,
     bigScreen: Boolean,
     conversation: Conversation,
+    flatModel: ChatFlatListModel,
+    savedReadingProgress: me.rerere.rikkahub.data.files.ChatReadingProgress?,
     drawerState: DrawerState,
     navController: Navigator,
     vm: ChatVM,
@@ -278,9 +308,9 @@ private fun ChatPageContent(
     val scope = rememberCoroutineScope()
     val toaster = LocalToaster.current
     val workspaceRepository: WorkspaceRepository = koinInject()
-    val sessionActivity by vm.sessionActivity.collectAsStateWithLifecycle()
 
     var previewMode by rememberSaveable { mutableStateOf(false) }
+    var userNavigationNonce by remember { mutableIntStateOf(0) }
     val selectionState = rememberChatSelectionState()
     var showDeleteConfirm by remember { mutableStateOf(false) }
     val hazeState = rememberHazeState()
@@ -432,6 +462,7 @@ private fun ChatPageContent(
             ChatList(
                 innerPadding = innerPadding,
                 conversation = conversation,
+                flatModel = flatModel,
                 state = chatListState,
                 previewListState = previewListState,
                 selectionState = selectionState,
@@ -444,6 +475,12 @@ private fun ChatPageContent(
                 settings = setting,
                 hazeState = hazeState,
                 errors = errors,
+                savedReadingProgress = savedReadingProgress,
+                resumeBannerDismissed = vm.resumeBannerDismissed,
+                userNavigationNonce = userNavigationNonce,
+                onReadingProgressChange = vm::updateReadingProgress,
+                onDismissResumeBanner = vm::dismissResumeBanner,
+                onToggleBlockCollapse = vm::toggleBlockCollapsed,
                 onDismissError = onDismissError,
                 onClearAllErrors = onClearAllErrors,
                 onRegenerate = {
@@ -480,10 +517,12 @@ private fun ChatPageContent(
                 onClearTranslation = { message ->
                     vm.clearTranslationField(message.id)
                 },
-                onJumpToMessage = { index ->
+                onJumpToMessage = { flatIndex ->
                     previewMode = false
+                    userNavigationNonce++
+                    vm.dismissResumeBanner()
                     scope.launch {
-                        chatListState.requestScrollToItem(index)
+                        chatListState.requestScrollToItem(flatIndex)
                     }
                 },
                 onToolApproval = { toolCallId, approved, reason ->

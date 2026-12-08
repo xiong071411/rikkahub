@@ -19,9 +19,11 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -41,6 +43,8 @@ import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.files.ChatDraftStore
+import me.rerere.rikkahub.data.files.ChatReadingProgress
+import me.rerere.rikkahub.data.files.ChatReadingProgressStore
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Avatar
@@ -80,6 +84,7 @@ class ChatVM(
     private val favoriteRepository: FavoriteRepository,
     private val backgroundShellManager: BackgroundShellManager,
     private val draftStore: ChatDraftStore,
+    private val readingProgressStore: ChatReadingProgressStore,
     private val appScope: AppScope,
 ) : ViewModel() {
     private val _conversationId: Uuid = Uuid.parse(id)
@@ -88,6 +93,19 @@ class ChatVM(
 
     // 聊天输入状态 - 保存在 ViewModel 中避免 TransactionTooLargeException
     val inputState = ChatInputState()
+
+    // 本地阅读断点：仅用于进入会话时的“继续阅读”胶囊，以及离页时落盘最新位置
+    private val _savedReadingProgress = MutableStateFlow<ChatReadingProgress?>(null)
+    val savedReadingProgress: StateFlow<ChatReadingProgress?> = _savedReadingProgress.asStateFlow()
+    var resumeBannerDismissed by mutableStateOf(false)
+        private set
+    private var readingProgressDirty = false
+    private var latestReadingProgress: ChatReadingProgress? = null
+    private var readingProgressSaveJob: Job? = null
+
+    // 当前会话内已折叠的消息块 key 集合（仅内存态，旋转/切换地图不丢失）
+    private val _collapsedBlockKeys = MutableStateFlow<Set<String>>(emptySet())
+    val collapsedBlockKeys: StateFlow<Set<String>> = _collapsedBlockKeys.asStateFlow()
 
     // 草稿恢复完成前不保存，否则空输入框会覆盖掉磁盘上的草稿；值为是否恢复出了草稿
     private val draftRestored = CompletableDeferred<Boolean>()
@@ -120,6 +138,7 @@ class ChatVM(
     @OptIn(FlowPreview::class)
     private fun launchDraftSync() = viewModelScope.launch {
         chatService.initializeConversation(_conversationId)
+        _savedReadingProgress.value = readingProgressStore.load(_conversationId)
         draftRestored.complete(restoreDraft())
         launch {
             chatService.conversationDeletedFlow.collect { id ->
@@ -127,6 +146,10 @@ class ChatVM(
                 // 草稿文件和附件已经随会话删掉了，这里只清内存
                 savedDraft = ChatDraft()
                 inputState.clearInput()
+                _savedReadingProgress.value = null
+                latestReadingProgress = null
+                readingProgressDirty = false
+                readingProgressStore.clear(_conversationId)
             }
         }
         snapshotFlow { inputState.toDraft() }
@@ -148,9 +171,51 @@ class ChatVM(
     override fun onCleared() {
         voiceSession.stop()
         flushDraft()
+        flushReadingProgress()
         super.onCleared()
         // 移除对话引用
         chatService.removeConversationReference(_conversationId)
+    }
+
+    fun toggleBlockCollapsed(blockKey: String) {
+        _collapsedBlockKeys.value = _collapsedBlockKeys.value.let { current ->
+            if (blockKey in current) current - blockKey else current + blockKey
+        }
+    }
+
+    fun dismissResumeBanner() {
+        resumeBannerDismissed = true
+    }
+
+    /**
+     * 记录用户主动阅读后的当前位置；传 null 表示已读回底部，清除断点。
+     */
+    fun updateReadingProgress(progress: ChatReadingProgress?) {
+        if (readingProgressDirty && latestReadingProgress == progress) return
+        readingProgressDirty = true
+        latestReadingProgress = progress
+        readingProgressSaveJob?.cancel()
+        readingProgressSaveJob = viewModelScope.launch {
+            kotlinx.coroutines.delay(500L)
+            persistReadingProgress(progress)
+        }
+    }
+
+    private suspend fun persistReadingProgress(progress: ChatReadingProgress?) {
+        if (progress == null) {
+            readingProgressStore.clear(_conversationId)
+        } else if (chatService.isConversationPersisted(_conversationId)) {
+            readingProgressStore.save(_conversationId, progress)
+        }
+    }
+
+    private fun flushReadingProgress() {
+        if (!readingProgressDirty) return
+        val pending = latestReadingProgress
+        readingProgressSaveJob?.cancel()
+        appScope.launch {
+            persistReadingProgress(pending)
+        }
     }
 
     /** 返回是否恢复出了草稿 */
@@ -353,6 +418,9 @@ class ChatVM(
     fun handleMessageSend(content: List<UIMessagePart>,answer: Boolean = true) {
         if (content.isEmptyInputMessage()) return
         analytics.logEvent("ai_send_message", null)
+        // 发送新消息时收起旧断点提示并清空旧断点
+        resumeBannerDismissed = true
+        updateReadingProgress(null)
 
         chatService.sendMessage(_conversationId, content, answer)
     }

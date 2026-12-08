@@ -248,6 +248,20 @@ class CanonicalSyncHashTest {
     }
 
     @Test
+    fun `assistant enableMessageBlocks false matches legacy hash while true changes hash`() {
+        val legacyAssistantJson = """{"id":"3d47790c-c415-4b90-9388-751128adb0a0","name":"全科讲题辅导助手","enableMemory":true}"""
+        val defaultBlocksFalseJson = """{"id":"3d47790c-c415-4b90-9388-751128adb0a0","name":"全科讲题辅导助手","enableMemory":true,"enableMessageBlocks":false}"""
+        val enabledBlocksTrueJson = """{"id":"3d47790c-c415-4b90-9388-751128adb0a0","name":"全科讲题辅导助手","enableMemory":true,"enableMessageBlocks":true}"""
+
+        val legacyHash = CanonicalSyncHash.computeSemanticHash("assistant", legacyAssistantJson)
+        val falseHash = CanonicalSyncHash.computeSemanticHash("assistant", defaultBlocksFalseJson)
+        val trueHash = CanonicalSyncHash.computeSemanticHash("assistant", enabledBlocksTrueJson)
+
+        assertEquals(legacyHash, falseHash)
+        assertNotEquals(legacyHash, trueHash)
+    }
+
+    @Test
     fun `normalizeAndComputeHash matches separate normalizeEntityPayload and computeSemanticHash`() {
         val raw = """
             {

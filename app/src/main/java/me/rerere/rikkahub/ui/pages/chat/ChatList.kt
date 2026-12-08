@@ -58,11 +58,16 @@ import kotlinx.coroutines.launch
 import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.getAssistantById
+import me.rerere.rikkahub.data.files.ChatReadingProgress
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.withConversation
 import me.rerere.rikkahub.service.ChatError
 import me.rerere.rikkahub.ui.components.message.ChatMessage
+import me.rerere.rikkahub.ui.components.message.ChatMessageBlockSliceCard
+import me.rerere.rikkahub.ui.components.message.ChatMessageChunkedFooter
+import me.rerere.rikkahub.ui.components.message.ChatMessageChunkedHeader
+import me.rerere.rikkahub.ui.components.message.ChatMessageChunkedInlinePart
 import me.rerere.rikkahub.ui.components.ui.ErrorCardsDisplay
 import me.rerere.rikkahub.ui.hooks.ImeLazyListAutoScroller
 import me.rerere.rikkahub.ui.theme.ChatFontProvider
@@ -77,6 +82,7 @@ private const val ScrollBottomKey = "ScrollBottomKey"
 fun ChatList(
     innerPadding: PaddingValues,
     conversation: Conversation,
+    flatModel: ChatFlatListModel,
     state: LazyListState,
     previewListState: LazyListState,
     selectionState: ChatSelectionState,
@@ -89,6 +95,12 @@ fun ChatList(
     settings: Settings,
     hazeState: HazeState,
     errors: List<ChatError> = emptyList(),
+    savedReadingProgress: ChatReadingProgress? = null,
+    resumeBannerDismissed: Boolean = false,
+    userNavigationNonce: Int = 0,
+    onReadingProgressChange: (ChatReadingProgress?) -> Unit = {},
+    onDismissResumeBanner: () -> Unit = {},
+    onToggleBlockCollapse: (String) -> Unit = {},
     onDismissError: (Uuid) -> Unit = {},
     onClearAllErrors: () -> Unit = {},
     onRegenerate: (UIMessage) -> Unit = {},
@@ -144,6 +156,7 @@ fun ChatList(
             ChatListNormal(
                 innerPadding = innerPadding,
                 conversation = conversation,
+                flatModel = flatModel,
                 state = state,
                 scrollAnchor = scrollAnchor,
                 loading = loading,
@@ -152,6 +165,12 @@ fun ChatList(
                 settings = settings,
                 hazeState = hazeState,
                 errors = errors,
+                savedReadingProgress = savedReadingProgress,
+                resumeBannerDismissed = resumeBannerDismissed,
+                userNavigationNonce = userNavigationNonce,
+                onReadingProgressChange = onReadingProgressChange,
+                onDismissResumeBanner = onDismissResumeBanner,
+                onToggleBlockCollapse = onToggleBlockCollapse,
                 onDismissError = onDismissError,
                 onClearAllErrors = onClearAllErrors,
                 onRegenerate = onRegenerate,
@@ -183,6 +202,7 @@ fun ChatList(
                 ChatListPreview(
                     innerPadding = innerPadding,
                     conversation = conversation,
+                    flatModel = flatModel,
                     chatListState = state,
                     listState = previewListState,
                     settings = settings,
@@ -217,6 +237,7 @@ internal fun Modifier.topFadingEdge(height: Dp): Modifier = this
 private fun ChatListNormal(
     innerPadding: PaddingValues,
     conversation: Conversation,
+    flatModel: ChatFlatListModel,
     state: LazyListState,
     scrollAnchor: ChatScrollAnchorState,
     loading: Boolean,
@@ -225,6 +246,12 @@ private fun ChatListNormal(
     settings: Settings,
     hazeState: HazeState,
     errors: List<ChatError>,
+    savedReadingProgress: ChatReadingProgress?,
+    resumeBannerDismissed: Boolean,
+    userNavigationNonce: Int,
+    onReadingProgressChange: (ChatReadingProgress?) -> Unit,
+    onDismissResumeBanner: () -> Unit,
+    onToggleBlockCollapse: (String) -> Unit,
     onDismissError: (Uuid) -> Unit,
     onClearAllErrors: () -> Unit,
     onRegenerate: (UIMessage) -> Unit,
@@ -244,17 +271,28 @@ private fun ChatListNormal(
     val scope = rememberCoroutineScope()
     val loadingState by rememberUpdatedState(loading)
     var isRecentScroll by remember { mutableStateOf(false) }
-    val conversationUpdated by rememberUpdatedState(conversation)
+    // 用户尚未主动滚动/跳转前停在底部时，不覆盖本地已保存的上次阅读断点
+    var userInteractedWithScroll by remember(conversation.id) { mutableStateOf(false) }
+    val flatModelUpdated by rememberUpdatedState(flatModel)
+    val onReadingProgressChangeUpdated by rememberUpdatedState(onReadingProgressChange)
+    val enableReadingResume by rememberUpdatedState(settings.displaySetting.enableReadingResume)
     val density = LocalDensity.current
     val activity = LocalActivity.current as? me.rerere.rikkahub.RouteActivity
     // 监听器只注册一次，设置和内边距要实时读：首次组合时设置可能还是 Settings.dummy()
     val currentDisplaySetting by rememberUpdatedState(settings.displaySetting)
     val currentInnerPadding by rememberUpdatedState(innerPadding)
 
+    LaunchedEffect(userNavigationNonce) {
+        if (userNavigationNonce > 0) {
+            userInteractedWithScroll = true
+        }
+    }
+
     DisposableEffect(Unit) {
         val listener: (Boolean) -> Boolean = { isVolumeUp ->
             val displaySetting = currentDisplaySetting
             if (displaySetting.enableVolumeKeyScroll) {
+                userInteractedWithScroll = true
                 // 列表视口包含标题栏和输入区遮住的部分，翻页时只按可见区域计算
                 val padding = currentInnerPadding
                 val coveredPx = with(density) {
@@ -292,6 +330,7 @@ private fun ChatListNormal(
     val lastNodeMinHeight = scrollAnchor.rememberLastNodeMinHeight(
         listState = state,
         nodes = conversation.messageNodes,
+        flatModel = flatModel,
         bottomKey = ScrollBottomKey,
     )
 
@@ -311,6 +350,10 @@ private fun ChatListNormal(
             .associateBy { it.id }
     }
     val lastMessageIndex = conversation.messageNodes.lastIndex
+    val lastFlatIndex = flatModel.items.lastIndex
+    val resolvedResumeTarget = remember(savedReadingProgress, flatModel) {
+        savedReadingProgress?.let(flatModel::resolveReadingProgressTarget)
+    }
 
     Box(
         modifier = Modifier
@@ -321,21 +364,44 @@ private fun ChatListNormal(
             snapshotFlow { state.layoutInfo.visibleItemsInfo }.collect { visibleItemsInfo ->
                 if (!state.isScrollInProgress && loadingState && scrollAnchor.nodeId == null) {
                     if (visibleItemsInfo.isAtBottom()) {
-                        state.requestScrollToItem(conversationUpdated.messageNodes.lastIndex + 10)
+                        state.requestScrollToItem(flatModelUpdated.items.size + 10)
                     }
                 }
             }
         }
 
-        // 判断最近是否滚动
+        // 判断最近是否滚动，并标记用户已开始主动阅读
         LaunchedEffect(state.isScrollInProgress) {
             if (state.isScrollInProgress) {
+                userInteractedWithScroll = true
                 isRecentScroll = true
                 delay(1500)
                 isRecentScroll = false
             } else {
                 delay(1500)
                 isRecentScroll = false
+            }
+        }
+
+        // 断点续读跟踪：仅在开启开关且用户主动浏览分块长消息后记录；读到底部时自动清除
+        LaunchedEffect(state) {
+            snapshotFlow {
+                Triple(
+                    state.firstVisibleItemIndex,
+                    state.firstVisibleItemScrollOffset,
+                    state.isScrollInProgress,
+                )
+            }.collect { (firstIdx, firstOffset, scrolling) ->
+                if (scrolling || !enableReadingResume || !userInteractedWithScroll) return@collect
+                val model = flatModelUpdated
+                if (!model.hasAnyMessageBlocks || model.items.isEmpty()) return@collect
+                val visible = state.layoutInfo.visibleItemsInfo
+                val bottomReached = visible.any { it.key == ScrollBottomKey } && visible.isAtBottom()
+                if (bottomReached) {
+                    onReadingProgressChangeUpdated(null)
+                } else {
+                    model.captureReadingProgress(firstIdx, firstOffset)?.let(onReadingProgressChangeUpdated)
+                }
             }
         }
 
@@ -348,74 +414,153 @@ private fun ChatListNormal(
                     bottom = 32.dp + innerPadding.calculateBottomPadding(),
                 ),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.Top,
                 modifier = Modifier
                     .fillMaxSize()
                     .topFadingEdge(innerPadding.calculateTopPadding() + 24.dp)
                     .hazeSource(state = hazeState),
             ) {
             itemsIndexed(
-                items = conversation.messageNodes,
-                key = { index, item -> item.id },
-            ) { index, node ->
+                items = flatModel.items,
+                key = { _, item -> item.key },
+                contentType = { _, item -> item::class },
+            ) { index, item ->
+                val prevItem = if (index > 0) flatModel.items[index - 1] else null
+                val topSpacing = when {
+                    prevItem == null -> 0.dp
+                    prevItem.node.id != item.node.id -> 12.dp
+                    item is ChatFlatItem.MessageBlockSlice && item.sliceIndex > 0 -> 0.dp
+                    item is ChatFlatItem.MessageBlockSlice -> 8.dp
+                    item is ChatFlatItem.ChunkedInlinePart -> 6.dp
+                    item is ChatFlatItem.ChunkedFooter -> 4.dp
+                    else -> 8.dp
+                }
+                val isLastFlatItem = index == lastFlatIndex
+                val isLastMessageNode = item.nodeIndex == lastMessageIndex
+                val isNodeLoading = loading && !compressing && isLastMessageNode
+                val messageModel = item.message.modelId?.let(modelById::get) ?: item.message.snapshotModel()
+
                 Column(
-                    modifier = if (index == lastMessageIndex) Modifier.chatAnchorMinHeight(lastNodeMinHeight) else Modifier,
+                    modifier = Modifier
+                        .padding(top = topSpacing)
+                        .then(if (isLastFlatItem) Modifier.chatAnchorMinHeight(lastNodeMinHeight) else Modifier),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     ListSelectableItem(
-                        key = node.id,
-                        modifier = if (node.id == scrollAnchor.nodeId) Modifier.chatAnchorMessage(scrollAnchor) else Modifier,
+                        key = item.node.id,
+                        modifier = if (item is ChatFlatItem.WholeMessage && item.node.id == scrollAnchor.nodeId) {
+                            Modifier.chatAnchorMessage(scrollAnchor)
+                        } else {
+                            Modifier
+                        },
                         onSelectChange = {
-                            if (!selectedItems.contains(node.id)) {
-                                selectedItems.add(node.id)
+                            if (!selectedItems.contains(item.node.id)) {
+                                selectedItems.add(item.node.id)
                             } else {
-                                selectedItems.remove(node.id)
+                                selectedItems.remove(item.node.id)
                             }
                         },
                         selectedKeys = selectedItems,
                         enabled = selectionState.selecting,
                     ) {
-                        ChatMessage(
-                            node = node,
-                            model = node.currentMessage.modelId?.let(modelById::get)
-                                ?: node.currentMessage.snapshotModel(),
-                            assistant = assistant,
-                            loading = loading && !compressing && index == lastMessageIndex,
-                            onRegenerate = {
-                                onRegenerate(node.currentMessage)
-                            },
-                            onEdit = {
-                                onEdit(node.currentMessage)
-                            },
-                            onFork = {
-                                onForkMessage(node.currentMessage)
-                            },
-                            onDelete = {
-                                onDelete(node.currentMessage)
-                            },
-                            onShare = {
-                                // 默认选中从第一条到这一条
-                                selectionState.start(
-                                    conversation.messageNodes.map { it.id }
-                                        .subList(0, conversation.messageNodes.indexOf(node) + 1)
+                        when (item) {
+                            is ChatFlatItem.WholeMessage -> {
+                                ChatMessage(
+                                    node = item.node,
+                                    model = messageModel,
+                                    assistant = assistant,
+                                    loading = isNodeLoading,
+                                    onRegenerate = { onRegenerate(item.message) },
+                                    onEdit = { onEdit(item.message) },
+                                    onFork = { onForkMessage(item.message) },
+                                    onDelete = { onDelete(item.message) },
+                                    onShare = {
+                                        // 默认选中从第一条到这一条
+                                        selectionState.start(
+                                            conversation.messageNodes.map { it.id }
+                                                .subList(0, item.nodeIndex + 1)
+                                        )
+                                    },
+                                    onUpdate = { onUpdateMessage(it) },
+                                    isFavorite = item.node.isFavorite,
+                                    onToggleFavorite = { onToggleFavorite?.invoke(item.node) },
+                                    onTranslate = onTranslate,
+                                    onClearTranslation = onClearTranslation,
+                                    onToolApproval = onToolApproval,
+                                    onToolAnswer = onToolAnswer,
+                                    lastMessage = isLastMessageNode,
                                 )
-                            },
-                            onUpdate = {
-                                onUpdateMessage(it)
-                            },
-                            isFavorite = node.isFavorite,
-                            onToggleFavorite = {
-                                onToggleFavorite?.invoke(node)
-                            },
-                            onTranslate = onTranslate,
-                            onClearTranslation = onClearTranslation,
-                            onToolApproval = onToolApproval,
-                            onToolAnswer = onToolAnswer,
-                            lastMessage = index == lastMessageIndex,
-                        )
+                            }
+
+                            is ChatFlatItem.ChunkedHeader -> {
+                                ChatMessageChunkedHeader(
+                                    message = item.message,
+                                    preParts = item.preParts,
+                                    model = messageModel,
+                                    assistant = assistant,
+                                    loading = isNodeLoading,
+                                    onToolApproval = onToolApproval,
+                                    onToolAnswer = onToolAnswer,
+                                )
+                            }
+
+                            is ChatFlatItem.ChunkedInlinePart -> {
+                                ChatMessageChunkedInlinePart(
+                                    message = item.message,
+                                    partBlock = item.partBlock,
+                                    model = messageModel,
+                                    assistant = assistant,
+                                    loading = isNodeLoading,
+                                    onToolApproval = onToolApproval,
+                                    onToolAnswer = onToolAnswer,
+                                )
+                            }
+
+                            is ChatFlatItem.MessageBlockSlice -> {
+                                ChatMessageBlockSliceCard(
+                                    message = item.message,
+                                    assistant = assistant,
+                                    block = item.block,
+                                    globalBlockIndex = item.globalBlockIndex,
+                                    totalBlocksInMessage = item.totalBlocksInMessage,
+                                    sliceIndex = item.sliceIndex,
+                                    totalSlicesInBlock = item.totalSlicesInBlock,
+                                    sliceContent = item.sliceContent,
+                                    isCollapsed = item.isCollapsed,
+                                    isStreamingSlice = item.isStreamingSlice,
+                                    onToggleCollapse = { onToggleBlockCollapse(item.blockCollapseKey) },
+                                )
+                            }
+
+                            is ChatFlatItem.ChunkedFooter -> {
+                                ChatMessageChunkedFooter(
+                                    node = item.node,
+                                    message = item.message,
+                                    model = messageModel,
+                                    assistant = assistant,
+                                    loading = isNodeLoading,
+                                    lastMessage = isLastMessageNode,
+                                    isFavorite = item.node.isFavorite,
+                                    onRegenerate = { onRegenerate(item.message) },
+                                    onEdit = { onEdit(item.message) },
+                                    onFork = { onForkMessage(item.message) },
+                                    onDelete = { onDelete(item.message) },
+                                    onShare = {
+                                        selectionState.start(
+                                            conversation.messageNodes.map { it.id }
+                                                .subList(0, item.nodeIndex + 1)
+                                        )
+                                    },
+                                    onUpdate = { onUpdateMessage(it) },
+                                    onToggleFavorite = { onToggleFavorite?.invoke(item.node) },
+                                    onTranslate = onTranslate,
+                                    onClearTranslation = onClearTranslation,
+                                )
+                            }
+                        }
                     }
-                    // 加载行放在最后一条消息的 item 里，置顶补的空白才会在它下面，而不是把它挤到输入框上面
-                    if (loading && index == lastMessageIndex) {
+                    // 加载行放在列表最后一项里，置顶补的空白才会在它下面，而不是把它挤到输入框上面
+                    if (loading && isLastFlatItem) {
                         ChatLoadingIndicator(
                             processingStatus = processingStatus,
                             modifier = Modifier.align(Alignment.CenterHorizontally),
@@ -429,6 +574,7 @@ private fun ChatListNormal(
                     ConversationSystemPromptButton(
                         customSystemPrompt = conversation.customSystemPrompt,
                         onSystemPromptChange = onConversationSystemPromptChange,
+                        modifier = Modifier.padding(top = 12.dp),
                     )
                 }
             }
@@ -495,21 +641,65 @@ private fun ChatListNormal(
 
             val captureProgress = LocalScrollCaptureInProgress.current
 
-            // 消息快速跳转
+            // 消息/消息块快速跳转
             MessageJumper(
                 show = isRecentScroll && !state.isScrollInProgress && settings.displaySetting.showMessageJumper && !captureProgress,
                 onLeft = settings.displaySetting.messageJumperOnLeft,
                 scope = scope,
-                state = state
+                state = state,
+                flatModel = flatModel,
+                onUserJump = { userInteractedWithScroll = true },
             )
 
-            // Suggestion
-            if (conversation.chatSuggestions.isNotEmpty() && !captureProgress) {
-                ChatSuggestionsRow(
-                    conversation = conversation,
-                    onClickSuggestion = onClickSuggestion,
-                    modifier = Modifier.align(Alignment.BottomCenter)
+            val showResumeBanner by remember(
+                settings.displaySetting.enableReadingResume,
+                resumeBannerDismissed,
+                captureProgress,
+                selectionState.selecting,
+                savedReadingProgress,
+                resolvedResumeTarget,
+            ) {
+                derivedStateOf {
+                    val target = resolvedResumeTarget
+                    settings.displaySetting.enableReadingResume &&
+                        !resumeBannerDismissed &&
+                        !captureProgress &&
+                        !selectionState.selecting &&
+                        savedReadingProgress != null &&
+                        target != null &&
+                        state.firstVisibleItemIndex != target.first
+                }
+            }
+
+            // 输入框上方区域：继续阅读胶囊 + 建议回复行（互不遮挡）
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(bottom = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                ReadingResumeBanner(
+                    visible = showResumeBanner,
+                    progress = savedReadingProgress,
+                    onResume = {
+                        val target = resolvedResumeTarget ?: return@ReadingResumeBanner
+                        userInteractedWithScroll = true
+                        onDismissResumeBanner()
+                        scope.launch {
+                            state.scrollToItem(target.first, target.second)
+                        }
+                    },
+                    onDismiss = onDismissResumeBanner,
                 )
+
+                if (conversation.chatSuggestions.isNotEmpty() && !captureProgress) {
+                    ChatSuggestionsRow(
+                        conversation = conversation,
+                        onClickSuggestion = onClickSuggestion,
+                    )
+                }
             }
         }
     }

@@ -228,6 +228,22 @@ private fun AssistantPromptContent(
                     Text(stringResource(R.string.assistant_page_allow_conversation_system_prompt))
                 },
             )
+            switchItem(
+                checked = assistant.enableMessageBlocks,
+                onCheckedChange = {
+                    onUpdate(
+                        assistant.copy(
+                            enableMessageBlocks = it
+                        )
+                    )
+                },
+                supportingContent = {
+                    Text("开启后引导 AI 按题目或章节分块输出，同时自动识别历史长消息，支持消息地图跳块、侧边切块与懒加载提速")
+                },
+                headlineContent = {
+                    Text("长消息分块模式")
+                },
+            )
         }
 
         CardGroup {

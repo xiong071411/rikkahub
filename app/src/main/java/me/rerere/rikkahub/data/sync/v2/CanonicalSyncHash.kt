@@ -195,6 +195,9 @@ object CanonicalSyncHash {
         if ((out["learningMemoryMode"] as? JsonPrimitive)?.booleanOrNull == false) {
             out.remove("learningMemoryMode")
         }
+        if ((out["enableMessageBlocks"] as? JsonPrimitive)?.booleanOrNull == false) {
+            out.remove("enableMessageBlocks")
+        }
         val avatarObj = out["avatar"] as? JsonObject
         if (avatarObj != null && "url" in avatarObj) {
             val urlPrim = avatarObj["url"] as? JsonPrimitive
