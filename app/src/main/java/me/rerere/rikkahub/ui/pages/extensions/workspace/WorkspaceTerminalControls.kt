@@ -463,14 +463,16 @@ private enum class ExtraKeysPage(val label: String) {
     FUNCTION("F键"),
 }
 
-private sealed interface ExtraKeySpec {
+internal sealed interface ExtraKeySpec {
+    val label: String
+
     data class ModifierKey(
-        val label: String,
+        override val label: String,
         val modifier: TerminalModifierKey,
     ) : ExtraKeySpec
 
     data class ActionKey(
-        val label: String,
+        override val label: String,
         val action: TerminalKeyAction,
         val swipeUpLabel: String? = null,
         val swipeUpAction: TerminalKeyAction? = null,
@@ -478,18 +480,13 @@ private sealed interface ExtraKeySpec {
     ) : ExtraKeySpec
 }
 
-private val MAIN_ROW_1: List<ExtraKeySpec> = listOf(
+// 常用页采用 2×7 布局：右侧三列排成倒 T 方向簇（上排 PGUP / ↑ / PGDN，下排 ← / ↓ / →），不增高面板且方便右手盲打。
+internal val MAIN_ROW_1: List<ExtraKeySpec> = listOf(
     ExtraKeySpec.ActionKey(
         label = "ESC",
         action = TerminalKeyAction.KeyCode(KeyEvent.KEYCODE_ESCAPE),
         swipeUpLabel = "C-c",
         swipeUpAction = TerminalKeyAction.RawSequence("\u0003"),
-    ),
-    ExtraKeySpec.ActionKey(
-        label = "TAB",
-        action = TerminalKeyAction.KeyCode(KeyEvent.KEYCODE_TAB),
-        swipeUpLabel = "S-TAB",
-        swipeUpAction = TerminalKeyAction.KeyCode(KeyEvent.KEYCODE_TAB, KeyHandler.KEYMOD_SHIFT),
     ),
     ExtraKeySpec.ModifierKey("CTRL", TerminalModifierKey.CTRL),
     ExtraKeySpec.ModifierKey("ALT", TerminalModifierKey.ALT),
@@ -502,6 +499,11 @@ private val MAIN_ROW_1: List<ExtraKeySpec> = listOf(
         repeatable = true,
     ),
     ExtraKeySpec.ActionKey(
+        label = "↑",
+        action = TerminalKeyAction.KeyCode(KeyEvent.KEYCODE_DPAD_UP),
+        repeatable = true,
+    ),
+    ExtraKeySpec.ActionKey(
         label = "PGDN",
         action = TerminalKeyAction.KeyCode(KeyEvent.KEYCODE_PAGE_DOWN),
         swipeUpLabel = "END",
@@ -510,7 +512,13 @@ private val MAIN_ROW_1: List<ExtraKeySpec> = listOf(
     ),
 )
 
-private val MAIN_ROW_2: List<ExtraKeySpec> = listOf(
+internal val MAIN_ROW_2: List<ExtraKeySpec> = listOf(
+    ExtraKeySpec.ActionKey(
+        label = "TAB",
+        action = TerminalKeyAction.KeyCode(KeyEvent.KEYCODE_TAB),
+        swipeUpLabel = "S-TAB",
+        swipeUpAction = TerminalKeyAction.KeyCode(KeyEvent.KEYCODE_TAB, KeyHandler.KEYMOD_SHIFT),
+    ),
     ExtraKeySpec.ActionKey(
         label = "/",
         action = TerminalKeyAction.Text("/"),
@@ -524,6 +532,12 @@ private val MAIN_ROW_2: List<ExtraKeySpec> = listOf(
         swipeUpAction = TerminalKeyAction.Text("_"),
     ),
     ExtraKeySpec.ActionKey(
+        label = "↵",
+        action = TerminalKeyAction.KeyCode(KeyEvent.KEYCODE_ENTER),
+        swipeUpLabel = "A-↵",
+        swipeUpAction = TerminalKeyAction.KeyCode(KeyEvent.KEYCODE_ENTER, KeyHandler.KEYMOD_ALT),
+    ),
+    ExtraKeySpec.ActionKey(
         label = "←",
         action = TerminalKeyAction.KeyCode(KeyEvent.KEYCODE_DPAD_LEFT),
         repeatable = true,
@@ -534,20 +548,9 @@ private val MAIN_ROW_2: List<ExtraKeySpec> = listOf(
         repeatable = true,
     ),
     ExtraKeySpec.ActionKey(
-        label = "↑",
-        action = TerminalKeyAction.KeyCode(KeyEvent.KEYCODE_DPAD_UP),
-        repeatable = true,
-    ),
-    ExtraKeySpec.ActionKey(
         label = "→",
         action = TerminalKeyAction.KeyCode(KeyEvent.KEYCODE_DPAD_RIGHT),
         repeatable = true,
-    ),
-    ExtraKeySpec.ActionKey(
-        label = "↵",
-        action = TerminalKeyAction.KeyCode(KeyEvent.KEYCODE_ENTER),
-        swipeUpLabel = "A-↵",
-        swipeUpAction = TerminalKeyAction.KeyCode(KeyEvent.KEYCODE_ENTER, KeyHandler.KEYMOD_ALT),
     ),
 )
 

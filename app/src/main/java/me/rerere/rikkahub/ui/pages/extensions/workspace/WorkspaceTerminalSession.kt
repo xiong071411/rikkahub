@@ -10,6 +10,8 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.inputmethod.InputMethodManager
 import androidx.core.net.toUri
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import com.termux.terminal.LocalPtyTransport
 import com.termux.terminal.TerminalEmulator
 import com.termux.terminal.TerminalSession
@@ -119,6 +121,18 @@ internal fun pasteClipboardToTerminal(context: Context, session: TerminalSession
     }
 }
 
+internal enum class TerminalSingleTapOutcome {
+    SHOW_KEYBOARD,
+    TOGGLE_EXTRA_KEYS,
+}
+
+internal fun resolveTerminalSingleTapOutcome(imeVisible: Boolean): TerminalSingleTapOutcome =
+    if (imeVisible) {
+        TerminalSingleTapOutcome.TOGGLE_EXTRA_KEYS
+    } else {
+        TerminalSingleTapOutcome.SHOW_KEYBOARD
+    }
+
 internal class WorkspaceTerminalViewClient(
     private val context: Context,
 ) : TerminalViewClient {
@@ -126,6 +140,8 @@ internal class WorkspaceTerminalViewClient(
     var modifierState: TerminalModifierState = TerminalModifierState()
     var onModifierConsumed: () -> Unit = {}
     var onScaleStep: (Int) -> Unit = {}
+    var isImeVisibleProvider: () -> Boolean = { false }
+    var onSingleTapWhileImeVisible: () -> Unit = {}
     var isDispatchingExtraKey: Boolean = false
 
     override fun onScale(scale: Float): Float = when {
@@ -141,8 +157,21 @@ internal class WorkspaceTerminalViewClient(
     }
 
     override fun onSingleTapUp(e: MotionEvent) {
+        val view = terminalView
+        if (view?.isSelectingText == true) return
         if (openUrlAtTap(e)) return
-        focusAndShowKeyboard()
+        // 输入法展开时轻触终端仅快速折叠/恢复下方按键区（保留工具栏与输入法），未展开时照常呼出键盘。
+        val imeVisible = view != null && (
+            ViewCompat.getRootWindowInsets(view)?.isVisible(WindowInsetsCompat.Type.ime())
+                ?: isImeVisibleProvider()
+        )
+        when (resolveTerminalSingleTapOutcome(imeVisible)) {
+            TerminalSingleTapOutcome.TOGGLE_EXTRA_KEYS -> {
+                view?.requestFocus()
+                onSingleTapWhileImeVisible()
+            }
+            TerminalSingleTapOutcome.SHOW_KEYBOARD -> focusAndShowKeyboard()
+        }
     }
 
     /**

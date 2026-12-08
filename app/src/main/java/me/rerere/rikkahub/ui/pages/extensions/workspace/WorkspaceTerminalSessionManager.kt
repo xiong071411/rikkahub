@@ -9,11 +9,9 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.getAndUpdate
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -26,11 +24,10 @@ import me.rerere.workspace.WorkspaceMountUnavailableException
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Owns workspace terminal sessions independently from the terminal page lifecycle.
+ * 独立于终端页面生命周期持有所有工作区的终端会话，支持在同一顶部标签栏里跨工作区多标签混排与保活。
  *
- * A page only attaches a [com.termux.view.TerminalView] to the selected tab. Navigating away
- * therefore keeps every shell and its screen buffer alive; a session is finished only when its
- * tab is explicitly closed (or the shell exits by itself).
+ * 终端页仅把 [com.termux.view.TerminalView] 绑定到当前选中的标签；跳去文件管理或其他页面时，
+ * 各个工作区的 SSH/本地 Shell 与屏幕缓冲都会持续保活，直到显式关闭标签、删除工作区或进程自行退出。
  */
 class WorkspaceTerminalSessionManager internal constructor(
     context: Context,
@@ -39,34 +36,50 @@ class WorkspaceTerminalSessionManager internal constructor(
     private val workspaceRepository: WorkspaceRepository,
 ) {
     private val appContext = context.applicationContext
-    private val workspaceStates = MutableStateFlow<Map<String, WorkspaceTerminalTabsState>>(emptyMap())
+    private val deckState = MutableStateFlow(WorkspaceTerminalDeckState())
     private val nextTabId = AtomicLong(1)
+    private val nextErrorId = AtomicLong(1)
     private val creationJobs = mutableMapOf<String, Job>()
 
-    internal fun observeWorkspace(root: String): Flow<WorkspaceTerminalTabsState> =
-        workspaceStates
-            .map { states -> states[root] ?: WorkspaceTerminalTabsState() }
-            .distinctUntilChanged()
+    internal fun observeDeck(): StateFlow<WorkspaceTerminalDeckState> = deckState.asStateFlow()
 
-    internal fun ensureSession(workspace: WorkspaceEntity) {
-        launchCreateTab(workspace = workspace, onlyIfEmpty = true)
+    /**
+     * 打开指定工作区：若顶部栏已有该工作区的标签则直接切到其最新标签，否则新建一个标签并选中。
+     */
+    internal fun openOrSelectWorkspace(workspace: WorkspaceEntity) {
+        val existing = deckState.value.tabs
+            .lastOrNull { it.workspaceRoot == workspace.root && !it.finished }
+            ?: deckState.value.tabs.lastOrNull { it.workspaceRoot == workspace.root }
+        if (existing != null) {
+            selectTab(existing.id)
+            return
+        }
+        launchCreateTab(workspace = workspace, onlyIfEmptyForWorkspace = true, replaceTabId = null)
     }
 
     internal fun createTab(workspace: WorkspaceEntity) {
-        launchCreateTab(workspace = workspace, onlyIfEmpty = false)
+        launchCreateTab(workspace = workspace, onlyIfEmptyForWorkspace = false, replaceTabId = null)
     }
 
-    internal fun selectTab(root: String, tabId: Long) {
-        updateState(root) { state ->
+    internal fun reconnectTab(tabId: Long) {
+        val target = deckState.value.tabs.firstOrNull { it.id == tabId } ?: return
+        appScope.launch(Dispatchers.Main.immediate) {
+            val workspace = workspaceRepository.getById(target.workspaceId) ?: return@launch
+            launchCreateTab(workspace = workspace, onlyIfEmptyForWorkspace = false, replaceTabId = tabId)
+        }
+    }
+
+    internal fun selectTab(tabId: Long) {
+        deckState.update { state ->
             if (state.tabs.none { it.id == tabId }) state else state.copy(selectedTabId = tabId)
         }
     }
 
-    internal fun closeTab(root: String, tabId: Long) {
+    internal fun closeTab(tabId: Long) {
         var closedTab: WorkspaceTerminalTab? = null
-        updateState(root) { state ->
+        deckState.update { state ->
             val closedIndex = state.tabs.indexOfFirst { it.id == tabId }
-            if (closedIndex < 0) return@updateState state
+            if (closedIndex < 0) return@update state
 
             closedTab = state.tabs[closedIndex]
             val remainingTabs = state.tabs.filterNot { it.id == tabId }
@@ -82,38 +95,65 @@ class WorkspaceTerminalSessionManager internal constructor(
             )
         }
 
-        // Remove it from observable state before finishing so the finish callback cannot put it
-        // back into the UI while the selected TerminalView is being disposed.
+        // 先从 UI 可观察状态移除再终止会话，避免 finish 回调在销毁 TerminalView 期间把标签写回界面。
         closedTab?.let { tab ->
             tab.client.terminalView = null
             tab.session.finishIfRunning()
         }
     }
 
+    internal fun clearLastError(errorId: Long) {
+        deckState.update { state ->
+            if (state.lastError?.id == errorId) state.copy(lastError = null) else state
+        }
+    }
+
     /**
-     * Stops all sessions owned by [root] before its rootfs is replaced or the workspace is deleted.
+     * 在替换 Rootfs 或删除工作区前停止该工作区下的全部终端会话。
      */
     internal suspend fun closeWorkspace(root: String) = withContext(Dispatchers.Main.immediate) {
-        // Wait for rootfs preparation to leave its IO section before callers delete or replace the
-        // same files. CancellationException is deliberately rethrown by createTab().
         creationJobs[root]?.cancelAndJoin()
 
-        val state = workspaceStates.getAndUpdate { states -> states - root }[root]
-            ?: return@withContext
-        state.tabs.forEach { tab ->
+        val removedTabs = mutableListOf<WorkspaceTerminalTab>()
+        deckState.update { state ->
+            val (toRemove, remaining) = state.tabs.partition { it.workspaceRoot == root }
+            removedTabs += toRemove
+            val nextSelectedId = if (state.selectedTabId != null && remaining.any { it.id == state.selectedTabId }) {
+                state.selectedTabId
+            } else {
+                remaining.lastOrNull()?.id
+            }
+            state.copy(
+                tabs = remaining,
+                selectedTabId = nextSelectedId,
+                creatingWorkspaceRoots = state.creatingWorkspaceRoots - root,
+                readinessByRoot = state.readinessByRoot - root,
+                nextNumberByRoot = state.nextNumberByRoot - root,
+                lastError = state.lastError?.takeUnless { it.root == root },
+            )
+        }
+        removedTabs.forEach { tab ->
             tab.client.terminalView = null
             tab.session.finishIfRunning()
         }
     }
 
-    private fun launchCreateTab(workspace: WorkspaceEntity, onlyIfEmpty: Boolean) {
+    private fun launchCreateTab(
+        workspace: WorkspaceEntity,
+        onlyIfEmptyForWorkspace: Boolean,
+        replaceTabId: Long?,
+    ) {
         val root = workspace.root
         if (root in creationJobs) return
 
         lateinit var job: Job
-        job = appScope.launch(start = CoroutineStart.LAZY) {
+        job = appScope.launch(Dispatchers.Main.immediate, start = CoroutineStart.LAZY) {
             try {
-                createTab(cachedWorkspace = workspace, onlyIfEmpty = onlyIfEmpty)
+                createTabInternal(
+                    cachedWorkspace = workspace,
+                    onlyIfEmptyForWorkspace = onlyIfEmptyForWorkspace,
+                    replaceTabId = replaceTabId,
+                )
             } finally {
                 creationJobs.remove(root, job)
             }
@@ -122,21 +162,34 @@ class WorkspaceTerminalSessionManager internal constructor(
         job.start()
     }
 
-    private suspend fun createTab(cachedWorkspace: WorkspaceEntity, onlyIfEmpty: Boolean) = withContext(
-        Dispatchers.Main.immediate
-    ) {
-        // 调用方拿到的可能是旧快照, 挂载表等配置以数据库为准
+    private suspend fun createTabInternal(
+        cachedWorkspace: WorkspaceEntity,
+        onlyIfEmptyForWorkspace: Boolean,
+        replaceTabId: Long?,
+    ) = withContext(Dispatchers.Main.immediate) {
+        // 调用方拿到的可能是旧快照，挂载表与 SSH 配置以数据库为准
         val workspace = workspaceRepository.getById(cachedWorkspace.id) ?: cachedWorkspace
         val root = workspace.root
-        val initialState = currentState(root)
-        if (initialState.isCreating || (onlyIfEmpty && initialState.tabs.isNotEmpty())) {
+        val snapshot = deckState.value
+        if (root in snapshot.creatingWorkspaceRoots) return@withContext
+        if (onlyIfEmptyForWorkspace && snapshot.tabs.any { it.workspaceRoot == root }) {
+            val existing = snapshot.tabs.lastOrNull { it.workspaceRoot == root && !it.finished }
+                ?: snapshot.tabs.lastOrNull { it.workspaceRoot == root }
+            if (existing != null) selectTab(existing.id)
             return@withContext
         }
-        updateState(root) { it.copy(isCreating = true, errorMessage = null) }
 
-        // 不在本机 Rootfs 里运行的终端 (如远程) 无需准备, 连接在会话启动时建立
+        deckState.update {
+            it.copy(
+                creatingWorkspaceRoots = it.creatingWorkspaceRoots + root,
+                lastError = it.lastError?.takeUnless { err -> err.root == root },
+            )
+        }
+
+        val currentReadiness = deckState.value.readinessByRoot[root] ?: WorkspaceTerminalReadiness.Loading
         val prepared = if (!workspace.capabilities().rootfs ||
-            initialState.readiness == WorkspaceTerminalReadiness.Ready) {
+            currentReadiness == WorkspaceTerminalReadiness.Ready
+        ) {
             true
         } else {
             try {
@@ -157,21 +210,28 @@ class WorkspaceTerminalSessionManager internal constructor(
         }
 
         if (!prepared) {
-            updateState(root) {
+            val message = appContext.getString(R.string.workspace_terminal_not_installed)
+            deckState.update {
                 it.copy(
-                    readiness = WorkspaceTerminalReadiness.NotInstalled,
-                    isCreating = false,
+                    creatingWorkspaceRoots = it.creatingWorkspaceRoots - root,
+                    readinessByRoot = it.readinessByRoot + (root to WorkspaceTerminalReadiness.NotInstalled),
+                    lastError = TerminalCreationError(
+                        id = nextErrorId.getAndIncrement(),
+                        root = root,
+                        message = "${workspace.name}：$message",
+                    ),
                 )
             }
             return@withContext
         }
 
+        val replacedTab = replaceTabId?.let { id -> deckState.value.tabs.firstOrNull { it.id == id } }
         val tabId = nextTabId.getAndIncrement()
-        val tabNumber = currentState(root).nextTabNumber
+        val tabNumber = replacedTab?.number ?: (deckState.value.nextNumberByRoot[root] ?: 1)
         val client = WorkspaceTerminalSessionClient(
             context = appContext,
-            onTitleUpdated = { title -> updateTitle(root, tabId, title) },
-            onFinished = { markFinished(root = root, tabId = tabId) },
+            onTitleUpdated = { title -> updateTitle(tabId, title) },
+            onFinished = { markFinished(tabId) },
         )
         val result = runCatching {
             createWorkspaceTerminalSession(
@@ -185,8 +245,7 @@ class WorkspaceTerminalSessionManager internal constructor(
         val session = result.getOrNull()
 
         if (session == null) {
-            // 例如工作区挂载的目录失效, 界面上要能看到原因
-            val message = when (val error = result.exceptionOrNull()) {
+            val reason = when (val error = result.exceptionOrNull()) {
                 is WorkspaceMountUnavailableException -> appContext.getString(
                     R.string.workspace_terminal_mounts_unavailable,
                     error.targets.joinToString(),
@@ -194,24 +253,57 @@ class WorkspaceTerminalSessionManager internal constructor(
 
                 else -> error?.message ?: appContext.getString(R.string.workspace_terminal_start_failed)
             }
-            updateState(root) { it.copy(isCreating = false, errorMessage = message) }
+            deckState.update {
+                it.copy(
+                    creatingWorkspaceRoots = it.creatingWorkspaceRoots - root,
+                    lastError = TerminalCreationError(
+                        id = nextErrorId.getAndIncrement(),
+                        root = root,
+                        message = "${workspace.name}：$reason",
+                    ),
+                )
+            }
             return@withContext
         }
 
-        val tab = WorkspaceTerminalTab(
+        val newTab = WorkspaceTerminalTab(
             id = tabId,
+            workspaceId = workspace.id,
+            workspaceRoot = root,
+            workspaceName = workspace.name,
+            isSsh = workspace.isSsh(),
             number = tabNumber,
             session = session,
             client = client,
         )
-        updateState(root) { state ->
+
+        var oldTabToFinish: WorkspaceTerminalTab? = null
+        deckState.update { state ->
+            val replaceIndex = replaceTabId?.let { id -> state.tabs.indexOfFirst { it.id == id } } ?: -1
+            val updatedTabs = if (replaceIndex >= 0) {
+                oldTabToFinish = state.tabs[replaceIndex]
+                state.tabs.toMutableList().apply { set(replaceIndex, newTab) }
+            } else {
+                state.tabs + newTab
+            }
+            val nextNumbers = if (replaceIndex >= 0) {
+                state.nextNumberByRoot
+            } else {
+                state.nextNumberByRoot + (root to (tabNumber + 1))
+            }
             state.copy(
-                tabs = state.tabs + tab,
-                selectedTabId = tab.id,
-                readiness = WorkspaceTerminalReadiness.Ready,
-                isCreating = false,
-                nextTabNumber = tabNumber + 1,
+                tabs = updatedTabs,
+                selectedTabId = newTab.id,
+                creatingWorkspaceRoots = state.creatingWorkspaceRoots - root,
+                readinessByRoot = state.readinessByRoot + (root to WorkspaceTerminalReadiness.Ready),
+                nextNumberByRoot = nextNumbers,
+                lastError = state.lastError?.takeUnless { err -> err.root == root },
             )
+        }
+
+        oldTabToFinish?.let { oldTab ->
+            oldTab.client.terminalView = null
+            oldTab.session.finishIfRunning()
         }
     }
 
@@ -230,42 +322,26 @@ class WorkspaceTerminalSessionManager internal constructor(
                 ?: error("Interactive terminal is not supported")
         }
 
-    private fun updateTitle(root: String, tabId: Long, title: String?) {
+    private fun updateTitle(tabId: Long, title: String?) {
         val normalizedTitle = title?.trim()?.takeIf { it.isNotEmpty() }
-        workspaceStates.update { states ->
-            val state = states[root] ?: return@update states
-            if (state.tabs.none { it.id == tabId }) return@update states
-
-            states + (root to state.copy(
+        deckState.update { state ->
+            if (state.tabs.none { it.id == tabId }) return@update state
+            state.copy(
                 tabs = state.tabs.map { tab ->
                     if (tab.id == tabId) tab.copy(title = normalizedTitle) else tab
                 },
-            ))
+            )
         }
     }
 
-    private fun markFinished(root: String, tabId: Long) {
-        workspaceStates.update { states ->
-            val state = states[root] ?: return@update states
-            if (state.tabs.none { it.id == tabId }) return@update states
-
-            states + (root to state.copy(
+    private fun markFinished(tabId: Long) {
+        deckState.update { state ->
+            if (state.tabs.none { it.id == tabId }) return@update state
+            state.copy(
                 tabs = state.tabs.map { tab ->
                     if (tab.id == tabId) tab.copy(finished = true) else tab
                 },
-            ))
-        }
-    }
-
-    private fun currentState(root: String): WorkspaceTerminalTabsState =
-        workspaceStates.value[root] ?: WorkspaceTerminalTabsState()
-
-    private inline fun updateState(
-        root: String,
-        transform: (WorkspaceTerminalTabsState) -> WorkspaceTerminalTabsState,
-    ) {
-        workspaceStates.update { states ->
-            states + (root to transform(states[root] ?: WorkspaceTerminalTabsState()))
+            )
         }
     }
 
@@ -274,18 +350,37 @@ class WorkspaceTerminalSessionManager internal constructor(
     }
 }
 
-internal data class WorkspaceTerminalTabsState(
+internal data class TerminalCreationError(
+    val id: Long,
+    val root: String,
+    val message: String,
+)
+
+internal data class WorkspaceTerminalDeckState(
     val tabs: List<WorkspaceTerminalTab> = emptyList(),
     val selectedTabId: Long? = null,
-    val readiness: WorkspaceTerminalReadiness = WorkspaceTerminalReadiness.Loading,
-    val isCreating: Boolean = false,
-    val nextTabNumber: Int = 1,
-    /** 最近一次新建终端失败的原因 */
-    val errorMessage: String? = null,
-)
+    val creatingWorkspaceRoots: Set<String> = emptySet(),
+    val readinessByRoot: Map<String, WorkspaceTerminalReadiness> = emptyMap(),
+    val nextNumberByRoot: Map<String, Int> = emptyMap(),
+    val lastError: TerminalCreationError? = null,
+) {
+    val selectedTab: WorkspaceTerminalTab?
+        get() = tabs.firstOrNull { it.id == selectedTabId } ?: tabs.firstOrNull()
+
+    val isCreatingAny: Boolean
+        get() = creatingWorkspaceRoots.isNotEmpty()
+
+    fun tabCountFor(root: String): Int = tabs.count { it.workspaceRoot == root }
+
+    fun activeTabCountFor(root: String): Int = tabs.count { it.workspaceRoot == root && !it.finished }
+}
 
 internal data class WorkspaceTerminalTab(
     val id: Long,
+    val workspaceId: String,
+    val workspaceRoot: String,
+    val workspaceName: String,
+    val isSsh: Boolean,
     val number: Int,
     val session: TerminalSession,
     val client: WorkspaceTerminalSessionClient,
@@ -297,4 +392,22 @@ internal enum class WorkspaceTerminalReadiness {
     Loading,
     Ready,
     NotInstalled,
+}
+
+internal fun formatWorkspaceTerminalTabLabel(
+    workspaceName: String,
+    tabNumber: Int,
+    sessionTitle: String?,
+    sameWorkspaceTabCount: Int,
+): String {
+    val cleanWorkspace = workspaceName.trim().ifEmpty { "终端" }
+    val cleanTitle = sessionTitle?.trim()?.takeIf { it.isNotEmpty() }
+    return when {
+        cleanTitle != null && cleanTitle.equals(cleanWorkspace, ignoreCase = true) -> {
+            if (sameWorkspaceTabCount > 1) "$cleanWorkspace #$tabNumber" else cleanWorkspace
+        }
+        cleanTitle != null -> "$cleanWorkspace · $cleanTitle"
+        sameWorkspaceTabCount > 1 -> "$cleanWorkspace #$tabNumber"
+        else -> cleanWorkspace
+    }
 }

@@ -140,6 +140,9 @@ import org.koin.androidx.compose.koinViewModel
 import org.koin.core.parameter.parametersOf
 import java.io.File
 
+internal const val WORKSPACE_DETAIL_TAB_BASIC = 0
+internal const val WORKSPACE_DETAIL_TAB_FILES = 1
+
 private enum class WorkspaceDetailTab(
     override val icon: ImageVector,
     @param:StringRes private val labelRes: Int,
@@ -152,14 +155,18 @@ private enum class WorkspaceDetailTab(
 }
 
 @Composable
-fun WorkspaceDetailPage(id: String) {
+fun WorkspaceDetailPage(
+    id: String,
+    initialTab: Int = WORKSPACE_DETAIL_TAB_BASIC,
+) {
     val navController = LocalNavController.current
     val vm: WorkspaceDetailVM = koinViewModel(parameters = { parametersOf(id) })
     val state by vm.state.collectAsStateWithLifecycle()
     val installProgress by vm.installProgress.collectAsStateWithLifecycle()
     val installError by vm.installError.collectAsStateWithLifecycle()
     val settingsError by vm.settingsError.collectAsStateWithLifecycle()
-    val pagerState = rememberPagerState { WorkspaceDetailTab.entries.size }
+    val safeInitialTab = initialTab.coerceIn(0, WorkspaceDetailTab.entries.lastIndex)
+    val pagerState = rememberPagerState(initialPage = safeInitialTab) { WorkspaceDetailTab.entries.size }
     var deleteTarget by remember { mutableStateOf<WorkspaceFileEntry?>(null) }
     var showInstallDialog by remember { mutableStateOf(false) }
     var previewImageUri by remember { mutableStateOf<String?>(null) }

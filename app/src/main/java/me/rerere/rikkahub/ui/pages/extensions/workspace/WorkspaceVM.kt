@@ -22,6 +22,8 @@ class WorkspaceVM(
     val workspaces = repository.listFlow()
         .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
+    internal val terminalDeck = terminalSessionManager.observeDeck()
+
     fun create(name: String) {
         viewModelScope.launch {
             runCatching { repository.create(name) }
@@ -31,6 +33,16 @@ class WorkspaceVM(
     fun rename(workspace: WorkspaceEntity, name: String) {
         viewModelScope.launch {
             runCatching { repository.rename(workspace.id, name) }
+        }
+    }
+
+    fun createTerminalTab(workspace: WorkspaceEntity) {
+        terminalSessionManager.createTab(workspace)
+    }
+
+    fun closeWorkspaceTerminals(workspace: WorkspaceEntity) {
+        viewModelScope.launch {
+            terminalSessionManager.closeWorkspace(workspace.root)
         }
     }
 

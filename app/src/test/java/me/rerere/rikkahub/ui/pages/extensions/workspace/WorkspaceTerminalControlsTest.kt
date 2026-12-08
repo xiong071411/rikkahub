@@ -89,4 +89,43 @@ class WorkspaceTerminalControlsTest {
         assertEquals(TerminalScrollMode.AUTO, TerminalScrollMode.KEYS.next())
         assertEquals(TerminalScrollMode.AUTO, TerminalScrollMode.fromStored("UNKNOWN"))
     }
+
+    @Test
+    fun `main extra keys keep inverted-T arrow cluster aligned across two 7-key rows`() {
+        assertEquals(7, MAIN_ROW_1.size)
+        assertEquals(7, MAIN_ROW_2.size)
+        assertEquals(listOf("PGUP", "↑", "PGDN"), MAIN_ROW_1.subList(4, 7).map { it.label })
+        assertEquals(listOf("←", "↓", "→"), MAIN_ROW_2.subList(4, 7).map { it.label })
+        assertEquals(listOf("ESC", "CTRL", "ALT", "SHIFT"), MAIN_ROW_1.subList(0, 4).map { it.label })
+    }
+
+    @Test
+    fun `single tap toggles extra keys only when IME is visible`() {
+        assertEquals(TerminalSingleTapOutcome.TOGGLE_EXTRA_KEYS, resolveTerminalSingleTapOutcome(imeVisible = true))
+        assertEquals(TerminalSingleTapOutcome.SHOW_KEYBOARD, resolveTerminalSingleTapOutcome(imeVisible = false))
+    }
+
+    @Test
+    fun `formats cross-workspace terminal tab labels clearly`() {
+        assertEquals(
+            "阿里云",
+            formatWorkspaceTerminalTabLabel("阿里云", tabNumber = 1, sessionTitle = null, sameWorkspaceTabCount = 1),
+        )
+        assertEquals(
+            "阿里云 #2",
+            formatWorkspaceTerminalTabLabel("阿里云", tabNumber = 2, sessionTitle = null, sameWorkspaceTabCount = 2),
+        )
+        assertEquals(
+            "阿里云 · root@ecs:~",
+            formatWorkspaceTerminalTabLabel("阿里云", tabNumber = 1, sessionTitle = "root@ecs:~", sameWorkspaceTabCount = 1),
+        )
+        assertEquals(
+            "阿里云 #2",
+            formatWorkspaceTerminalTabLabel("阿里云", tabNumber = 2, sessionTitle = "阿里云", sameWorkspaceTabCount = 2),
+        )
+        assertEquals(
+            "终端",
+            formatWorkspaceTerminalTabLabel("  ", tabNumber = 1, sessionTitle = null, sameWorkspaceTabCount = 1),
+        )
+    }
 }

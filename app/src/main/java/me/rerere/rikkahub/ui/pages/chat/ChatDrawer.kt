@@ -57,7 +57,9 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import me.rerere.hugeicons.HugeIcons
+import me.rerere.hugeicons.stroke.Bash
 import me.rerere.hugeicons.stroke.ChartColumn
+import me.rerere.hugeicons.stroke.ComputerTerminal01
 import me.rerere.hugeicons.stroke.Delete01
 import me.rerere.hugeicons.stroke.Folder01
 import me.rerere.hugeicons.stroke.FolderAdd
@@ -95,6 +97,7 @@ import me.rerere.rikkahub.ui.hooks.EditStateContent
 import me.rerere.rikkahub.ui.hooks.readBooleanPreference
 import me.rerere.rikkahub.ui.hooks.useEditState
 import me.rerere.rikkahub.ui.modifier.onClick
+import me.rerere.rikkahub.ui.pages.extensions.workspace.WorkspaceTerminalSessionManager
 import me.rerere.rikkahub.utils.navigateToChatPage
 import me.rerere.rikkahub.utils.toDp
 import me.rerere.ui.components.Tooltip
@@ -738,6 +741,10 @@ fun ChatDrawerContent(
 
 @Composable
 private fun DrawerActions(navController: Navigator) {
+    val terminalSessionManager: WorkspaceTerminalSessionManager = koinInject()
+    val terminalDeck by terminalSessionManager.observeDeck().collectAsStateWithLifecycle()
+    val runningTerminalCount = terminalDeck.tabs.count { !it.finished }
+
     Column {
         // 历史记录入口，行尾是搜索入口
         DrawerEntry(
@@ -747,6 +754,16 @@ private fun DrawerActions(navController: Navigator) {
             trailingIcon = HugeIcons.Search01,
             trailingDescription = stringResource(R.string.chat_page_search_chats),
             onTrailingClick = { navController.navigate(Screen.MessageSearch) },
+        )
+
+        // SSH / 工作区快捷控制入口，有已开终端时右侧按钮可一步回到终端
+        DrawerEntry(
+            icon = HugeIcons.ComputerTerminal01,
+            text = if (runningTerminalCount > 0) "SSH / 工作区 ($runningTerminalCount)" else "SSH / 工作区",
+            onClick = { navController.navigate(Screen.Workspaces) },
+            trailingIcon = if (terminalDeck.tabs.isNotEmpty()) HugeIcons.Bash else null,
+            trailingDescription = if (terminalDeck.tabs.isNotEmpty()) "返回活跃终端" else null,
+            onTrailingClick = { navController.navigate(Screen.WorkspaceTerminal()) },
         )
 
         // 媒体创作入口
