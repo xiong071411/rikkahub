@@ -27,16 +27,16 @@ class ChatFlatListModelTest {
                 appendLine()
             }
         }
-        val assistantText = """
-            <!-- block: 整体诊断 -->
-            总分 72 分，基础题稳定，解析几何计算失误较多。
-
-            <!-- block: 第 5 题（单选） -->
-            正弦型函数相邻零点距离为半周期。
-
-            <!-- block: 第 19 题（压轴解答） -->
-            $longBlockBody
-        """.trimIndent()
+        val assistantText = buildString {
+            appendLine("<!-- block: 整体诊断 -->")
+            appendLine("总分 72 分，基础题稳定，解析几何计算失误较多。")
+            appendLine()
+            appendLine("<!-- block: 第 5 题（单选） -->")
+            appendLine("正弦型函数相邻零点距离为半周期。")
+            appendLine()
+            appendLine("<!-- block: 第 19 题（压轴解答） -->")
+            append(longBlockBody)
+        }
 
         val assistantNode = MessageNode(
             id = Uuid.parse("10000000-0000-0000-0000-000000000002"),

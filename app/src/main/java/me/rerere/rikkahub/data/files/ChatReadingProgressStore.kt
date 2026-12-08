@@ -70,7 +70,9 @@ class ChatReadingProgressStore(
     private fun read(file: File): ChatReadingProgress? {
         if (!file.exists()) return null
         return runCatching { JsonInstant.decodeFromString<ChatReadingProgress>(file.readText()) }
-            .onFailure { Log.w(TAG, "Failed to read reading progress ${file.name}", it) }
+            .onFailure { err ->
+                runCatching { Log.w(TAG, "Failed to read reading progress ${file.name}", err) }
+            }
             .getOrNull()
     }
 }
