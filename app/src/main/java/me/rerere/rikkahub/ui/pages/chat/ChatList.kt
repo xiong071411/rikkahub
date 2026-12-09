@@ -671,6 +671,14 @@ private fun ChatListNormal(
                 }
             }
 
+            // 断点续读提示仅短暂展示 3 秒，不操作自动收起，避免常驻遮挡底部正文
+            LaunchedEffect(showResumeBanner, savedReadingProgress) {
+                if (showResumeBanner) {
+                    delay(3000L)
+                    onDismissResumeBanner()
+                }
+            }
+
             // 输入框上方区域：继续阅读胶囊 + 建议回复行（互不遮挡）
             Column(
                 modifier = Modifier

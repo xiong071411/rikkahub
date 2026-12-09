@@ -1,5 +1,8 @@
 package me.rerere.rikkahub.ui.pages.chat
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -12,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
@@ -25,10 +29,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -38,6 +44,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -49,8 +56,10 @@ import androidx.compose.ui.unit.dp
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.datetime.toJavaLocalDateTime
 import me.rerere.ai.core.MessageRole
@@ -58,6 +67,8 @@ import me.rerere.ai.provider.Model
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.hugeicons.HugeIcons
+import me.rerere.hugeicons.stroke.ArrowDown01
+import me.rerere.hugeicons.stroke.ArrowUp01
 import me.rerere.hugeicons.stroke.Attachment01
 import me.rerere.hugeicons.stroke.Cancel01
 import me.rerere.hugeicons.stroke.FavouriteCircle
@@ -225,6 +236,72 @@ internal fun ChatListPreview(
             if (matchedBlockCount > 0) matchedBlockCount else filteredRows.count { it is PreviewListRow.RoundRow }
         }
     }
+    // 地图内按轮次卡片（1 条用户消息 + 对应助手回复，跳过子消息块）快速定位的索引列表
+    val roundRowIndices = remember(filteredRows) {
+        buildList {
+            filteredRows.forEachIndexed { index, row ->
+                if (row is PreviewListRow.RoundRow) add(index)
+            }
+        }
+    }
+    val showRoundNavigationSlots = remember(filteredRows, roundRowIndices) {
+        roundRowIndices.size >= 2 || filteredRows.size > roundRowIndices.size
+    }
+    val scope = rememberCoroutineScope()
+    val backToTopThresholdPx = with(LocalDensity.current) { 32.dp.roundToPx() }
+    var roundScrollJob by remember { mutableStateOf<Job?>(null) }
+
+    val prevRoundTarget by remember(listState, roundRowIndices, backToTopThresholdPx) {
+        derivedStateOf {
+            if (!listState.canScrollBackward && listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0) {
+                null
+            } else {
+                findPrevPreviewRoundTarget(
+                    firstVisibleIndex = listState.firstVisibleItemIndex,
+                    firstVisibleOffset = listState.firstVisibleItemScrollOffset,
+                    roundRowIndices = roundRowIndices,
+                    backToTopThresholdPx = backToTopThresholdPx,
+                )
+            }
+        }
+    }
+    val nextRoundTarget by remember(listState, roundRowIndices) {
+        derivedStateOf {
+            if (!listState.canScrollForward) {
+                null
+            } else {
+                findNextPreviewRoundTarget(
+                    firstVisibleIndex = listState.firstVisibleItemIndex,
+                    roundRowIndices = roundRowIndices,
+                )
+            }
+        }
+    }
+
+    fun scrollToPreviewRound(target: PreviewRoundJumpTarget) {
+        roundScrollJob?.cancel()
+        roundScrollJob = scope.launch {
+            listState.animateScrollToItem(target.rowIndex)
+        }
+    }
+
+    fun formatRoundJumpLabel(target: PreviewRoundJumpTarget, isUp: Boolean): String {
+        val round = (filteredRows.getOrNull(target.rowIndex) as? PreviewListRow.RoundRow)?.round
+        val prefix = when {
+            isUp && target.isBackToCurrentRoundTop -> "回到本轮"
+            isUp -> "上一轮"
+            else -> "下一轮"
+        }
+        val counter = "${target.roundOrdinal + 1}/${target.totalRounds}"
+        val summary = round?.let { r ->
+            r.userText.ifBlank { r.replyText }
+        }.orEmpty()
+        return if (summary.isNotBlank()) {
+            "$prefix ($counter) · $summary"
+        } else {
+            "$prefix ($counter)"
+        }
+    }
 
     val assistant = remember(settings.assistants, conversation.assistantId) {
         settings.getAssistantById(conversation.assistantId)
@@ -264,15 +341,25 @@ internal fun ChatListPreview(
         snapshotFlow { searchQuery.trim() }.drop(1).collect { listState.scrollToItem(0) }
     }
 
-    // 搜索框浮在列表上方固定不动；列表顶部留白放进 contentPadding，内容能滚到搜索框和透明标题栏下面并渐隐
+    // 搜索框与最上方/最下方轮次定位键浮在列表外；为定位键预留固定留白，避免滚到目标轮次卡片后被按钮挡住
     val searchBarTop = innerPadding.calculateTopPadding() + 8.dp
-    val listTop = searchBarTop + PreviewSearchBarHeight + 12.dp
+    val topControlsHeight = if (showRoundNavigationSlots) {
+        PreviewSearchBarHeight + 8.dp + PreviewRoundJumpButtonHeight + 10.dp
+    } else {
+        PreviewSearchBarHeight + 12.dp
+    }
+    val listTop = searchBarTop + topControlsHeight
+    val listBottom = innerPadding.calculateBottomPadding() + if (showRoundNavigationSlots) {
+        PreviewRoundJumpButtonHeight + 24.dp
+    } else {
+        32.dp
+    }
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
             contentPadding = PaddingValues(horizontal = 16.dp) + PaddingValues(
                 top = listTop,
-                bottom = 32.dp + innerPadding.calculateBottomPadding(),
+                bottom = listBottom,
             ),
             verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier
@@ -350,18 +437,162 @@ internal fun ChatListPreview(
             }
         }
 
-        PreviewSearchBar(
-            query = searchQuery,
-            onQueryChange = { searchQuery = it },
-            resultCount = filteredNavigationTargets,
-            totalCount = totalNavigationTargets,
-            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = searchBarTop),
-        )
+        Column(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 16.dp, top = searchBarTop),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            PreviewSearchBar(
+                query = searchQuery,
+                onQueryChange = { searchQuery = it },
+                resultCount = filteredNavigationTargets,
+                totalCount = totalNavigationTargets,
+            )
+
+            val renderedPrevTarget = remember { mutableStateOf<PreviewRoundJumpTarget?>(null) }
+            if (prevRoundTarget != null) renderedPrevTarget.value = prevRoundTarget
+            AnimatedVisibility(
+                visible = prevRoundTarget != null,
+                enter = fadeIn(),
+                exit = fadeOut(),
+            ) {
+                val target = prevRoundTarget ?: renderedPrevTarget.value ?: return@AnimatedVisibility
+                PreviewRoundJumpButton(
+                    isUp = true,
+                    label = formatRoundJumpLabel(target, isUp = true),
+                    onClick = { scrollToPreviewRound(target) },
+                )
+            }
+        }
+
+        val renderedNextTarget = remember { mutableStateOf<PreviewRoundJumpTarget?>(null) }
+        if (nextRoundTarget != null) renderedNextTarget.value = nextRoundTarget
+        AnimatedVisibility(
+            visible = nextRoundTarget != null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(
+                    start = 16.dp,
+                    end = 16.dp,
+                    bottom = innerPadding.calculateBottomPadding() + 10.dp,
+                ),
+        ) {
+            val target = nextRoundTarget ?: renderedNextTarget.value ?: return@AnimatedVisibility
+            PreviewRoundJumpButton(
+                isUp = false,
+                label = formatRoundJumpLabel(target, isUp = false),
+                onClick = { scrollToPreviewRound(target) },
+            )
+        }
     }
 }
 
 private val PreviewSearchBarHeight = 52.dp
+private val PreviewRoundJumpButtonHeight = 36.dp
 private const val PreviewEmptyKey = "PreviewEmpty"
+
+internal data class PreviewRoundJumpTarget(
+    val rowIndex: Int,
+    val roundOrdinal: Int,
+    val totalRounds: Int,
+    val isBackToCurrentRoundTop: Boolean = false,
+)
+
+/**
+ * 在消息地图里查找向上定位的目标轮次卡片：
+ * - 若当前停在某轮展开的子消息块上或当前轮已滚出一段，先回到本轮卡片顶部；
+ * - 否则跳过全部消息块，直接定位到上一轮卡片。
+ */
+internal fun findPrevPreviewRoundTarget(
+    firstVisibleIndex: Int,
+    firstVisibleOffset: Int,
+    roundRowIndices: List<Int>,
+    backToTopThresholdPx: Int,
+): PreviewRoundJumpTarget? {
+    if (roundRowIndices.isEmpty()) return null
+    val currentOrd = roundRowIndices.indexOfLast { it <= firstVisibleIndex }
+    if (currentOrd < 0) return null
+    val currentRowIndex = roundRowIndices[currentOrd]
+    if (firstVisibleIndex > currentRowIndex || firstVisibleOffset > backToTopThresholdPx) {
+        return PreviewRoundJumpTarget(
+            rowIndex = currentRowIndex,
+            roundOrdinal = currentOrd,
+            totalRounds = roundRowIndices.size,
+            isBackToCurrentRoundTop = true,
+        )
+    }
+    if (currentOrd == 0) return null
+    return PreviewRoundJumpTarget(
+        rowIndex = roundRowIndices[currentOrd - 1],
+        roundOrdinal = currentOrd - 1,
+        totalRounds = roundRowIndices.size,
+        isBackToCurrentRoundTop = false,
+    )
+}
+
+/**
+ * 在消息地图里跳过当前轮的所有子消息块，查找下一轮卡片所在的行号。
+ */
+internal fun findNextPreviewRoundTarget(
+    firstVisibleIndex: Int,
+    roundRowIndices: List<Int>,
+): PreviewRoundJumpTarget? {
+    if (roundRowIndices.isEmpty()) return null
+    val nextOrd = roundRowIndices.indexOfFirst { it > firstVisibleIndex }
+    if (nextOrd < 0) return null
+    return PreviewRoundJumpTarget(
+        rowIndex = roundRowIndices[nextOrd],
+        roundOrdinal = nextOrd,
+        totalRounds = roundRowIndices.size,
+        isBackToCurrentRoundTop = false,
+    )
+}
+
+@Composable
+private fun PreviewRoundJumpButton(
+    isUp: Boolean,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = colors.secondaryContainer.copy(alpha = 0.94f),
+        contentColor = colors.onSecondaryContainer,
+        tonalElevation = 4.dp,
+        shadowElevation = 2.dp,
+        border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.45f)),
+        modifier = modifier
+            .widthIn(max = 380.dp)
+            .height(PreviewRoundJumpButtonHeight),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                imageVector = if (isUp) HugeIcons.ArrowUp01 else HugeIcons.ArrowDown01,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+                tint = colors.primary,
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
 
 @Composable
 private fun PreviewSearchBar(
