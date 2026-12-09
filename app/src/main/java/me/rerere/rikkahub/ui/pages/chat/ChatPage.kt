@@ -308,9 +308,19 @@ private fun ChatPageContent(
     val scope = rememberCoroutineScope()
     val toaster = LocalToaster.current
     val workspaceRepository: WorkspaceRepository = koinInject()
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
 
     var previewMode by rememberSaveable { mutableStateOf(false) }
     var userNavigationNonce by remember { mutableIntStateOf(0) }
+    val hideBottomBarInMap = previewMode && setting.displaySetting.compactConversationMap
+
+    LaunchedEffect(hideBottomBarInMap) {
+        if (hideBottomBarInMap) {
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
+        }
+    }
     val selectionState = rememberChatSelectionState()
     var showDeleteConfirm by remember { mutableStateOf(false) }
     val hazeState = rememberHazeState()
@@ -390,72 +400,75 @@ private fun ChatPageContent(
                 )
             },
             bottomBar = {
-                val messageQueue by vm.messageQueue.collectAsStateWithLifecycle()
-                val voiceState by vm.voiceSession.state.collectAsStateWithLifecycle()
-                val backgroundTasks by vm.backgroundTasks.collectAsStateWithLifecycle()
-                var showBackgroundTasks by remember { mutableStateOf(false) }
-                if (showBackgroundTasks) {
-                    BackgroundTasksSheet(
-                        tasks = backgroundTasks,
-                        onStop = vm::stopBackgroundTask,
-                        onDismiss = { showBackgroundTasks = false },
+                // 消息地图紧凑模式下彻底隐藏底部输入栏及其展开按钮，最大化释放小屏可视空间
+                if (!hideBottomBarInMap) {
+                    val messageQueue by vm.messageQueue.collectAsStateWithLifecycle()
+                    val voiceState by vm.voiceSession.state.collectAsStateWithLifecycle()
+                    val backgroundTasks by vm.backgroundTasks.collectAsStateWithLifecycle()
+                    var showBackgroundTasks by remember { mutableStateOf(false) }
+                    if (showBackgroundTasks) {
+                        BackgroundTasksSheet(
+                            tasks = backgroundTasks,
+                            onStop = vm::stopBackgroundTask,
+                            onDismiss = { showBackgroundTasks = false },
+                        )
+                    }
+                    ChatInput(
+                        onStartVoiceMode = onStartVoiceMode,
+                        voiceState = voiceState,
+                        onStopVoiceMode = vm.voiceSession::stop,
+                        state = inputState,
+                        messageQueue = messageQueue,
+                        onRemoveQueuedMessage = vm::removeQueuedMessage,
+                        onBeginEditQueuedMessage = vm::beginEditQueuedMessage,
+                        onFinishEditQueuedMessage = vm::finishEditQueuedMessage,
+                        onResumeMessageQueue = vm::resumeMessageQueue,
+                        runningBackgroundTasks = backgroundTasks.count { it.status == BackgroundShellStatus.RUNNING },
+                        onShowBackgroundTasks = { showBackgroundTasks = true },
+                        loading = loadingJob != null,
+                        settings = setting,
+                        assistant = assistant,
+                        chatModel = currentChatModel,
+                        hazeState = hazeState,
+                        completionProviders = completionProviders,
+                        onCancelClick = {
+                            vm.stopGeneration()
+                        },
+                        onSendClick = {
+                            if (currentChatModel == null) {
+                                toaster.show("请先选择模型", type = ToastType.Error)
+                                return@ChatInput
+                            }
+                            if (inputState.isEditing()) {
+                                vm.handleMessageEdit(
+                                    parts = inputState.getContents(),
+                                    messageId = inputState.editingMessage!!,
+                                )
+                            } else {
+                                chatScrollAnchor.anchorNextUserMessage(conversation.messageNodes)
+                                vm.handleMessageSend(inputState.getContents())
+                            }
+                            inputState.clearInput()
+                        },
+                        onLongSendClick = {
+                            if (inputState.isEditing()) {
+                                vm.handleMessageEdit(
+                                    parts = inputState.getContents(),
+                                    messageId = inputState.editingMessage!!,
+                                )
+                            } else {
+                                chatScrollAnchor.anchorNextUserMessage(conversation.messageNodes)
+                                vm.handleMessageSend(content = inputState.getContents(), answer = false)
+                            }
+                            inputState.clearInput()
+                        },
+                        onUpdateChatModel = vm::setChatModel,
+                        onUpdateAssistant = vm::updateAssistant,
+                        onMoreClick = {
+                            showFilesSheet = true
+                        },
                     )
                 }
-                ChatInput(
-                    onStartVoiceMode = onStartVoiceMode,
-                    voiceState = voiceState,
-                    onStopVoiceMode = vm.voiceSession::stop,
-                    state = inputState,
-                    messageQueue = messageQueue,
-                    onRemoveQueuedMessage = vm::removeQueuedMessage,
-                    onBeginEditQueuedMessage = vm::beginEditQueuedMessage,
-                    onFinishEditQueuedMessage = vm::finishEditQueuedMessage,
-                    onResumeMessageQueue = vm::resumeMessageQueue,
-                    runningBackgroundTasks = backgroundTasks.count { it.status == BackgroundShellStatus.RUNNING },
-                    onShowBackgroundTasks = { showBackgroundTasks = true },
-                    loading = loadingJob != null,
-                    settings = setting,
-                    assistant = assistant,
-                    chatModel = currentChatModel,
-                    hazeState = hazeState,
-                    completionProviders = completionProviders,
-                    onCancelClick = {
-                        vm.stopGeneration()
-                    },
-                    onSendClick = {
-                        if (currentChatModel == null) {
-                            toaster.show("请先选择模型", type = ToastType.Error)
-                            return@ChatInput
-                        }
-                        if (inputState.isEditing()) {
-                            vm.handleMessageEdit(
-                                parts = inputState.getContents(),
-                                messageId = inputState.editingMessage!!,
-                            )
-                        } else {
-                            chatScrollAnchor.anchorNextUserMessage(conversation.messageNodes)
-                            vm.handleMessageSend(inputState.getContents())
-                        }
-                        inputState.clearInput()
-                    },
-                    onLongSendClick = {
-                        if (inputState.isEditing()) {
-                            vm.handleMessageEdit(
-                                parts = inputState.getContents(),
-                                messageId = inputState.editingMessage!!,
-                            )
-                        } else {
-                            chatScrollAnchor.anchorNextUserMessage(conversation.messageNodes)
-                            vm.handleMessageSend(content = inputState.getContents(), answer = false)
-                        }
-                        inputState.clearInput()
-                    },
-                    onUpdateChatModel = vm::setChatModel,
-                    onUpdateAssistant = vm::updateAssistant,
-                    onMoreClick = {
-                        showFilesSheet = true
-                    },
-                )
             },
             containerColor = Color.Transparent,
         ) { innerPadding ->

@@ -37,6 +37,7 @@ class SyncSettingsContractTest {
                 showMessageJumper = false,
                 fontSizeRatio = 1.3f,
                 messageBlockTitleFontSizeRatio = 1.5f,
+                compactConversationMap = true,
                 enableReadingResume = false,
                 enableChemicalStructureRendering = true,
             ),
@@ -53,6 +54,7 @@ class SyncSettingsContractTest {
             displaySetting = DisplaySetting(
                 fontSizeRatio = 0.85f,
                 messageBlockTitleFontSizeRatio = 0.75f,
+                compactConversationMap = false,
             ),
             syncServerConfig = SyncServerConfig(authToken = "target-only-token"),
             webServerAccessPassword = "target-private",
@@ -76,8 +78,10 @@ class SyncSettingsContractTest {
         assertFalse(extras.values.joinToString().contains("source-private-password"))
         assertFalse(extras.getValue(SyncSettingsContract.PREFERENCES_KEY).contains("fontSizeRatio"))
         assertFalse(extras.getValue(SyncSettingsContract.PREFERENCES_KEY).contains("messageBlockTitleFontSizeRatio"))
+        assertFalse(extras.getValue(SyncSettingsContract.PREFERENCES_KEY).contains("compactConversationMap"))
         assertEquals(0.85f, actual.displaySetting.fontSizeRatio, 0.0001f)
         assertEquals(0.75f, actual.displaySetting.messageBlockTitleFontSizeRatio, 0.0001f)
+        assertFalse(actual.displaySetting.compactConversationMap)
         assertTrue(actual.displaySetting.messageJumperOnLeft)
         assertFalse(actual.displaySetting.enableReadingResume)
         assertTrue(actual.displaySetting.enableChemicalStructureRendering)
@@ -90,9 +94,10 @@ class SyncSettingsContractTest {
                 showMessageJumper = true,
                 fontSizeRatio = 0.9f,
                 messageBlockTitleFontSizeRatio = 1.25f,
+                compactConversationMap = true,
             ),
         )
-        val legacyPayload = """{"displaySetting":{"showMessageJumper":false,"fontSizeRatio":1.75,"messageBlockTitleFontSizeRatio":1.8}}"""
+        val legacyPayload = """{"displaySetting":{"showMessageJumper":false,"fontSizeRatio":1.75,"messageBlockTitleFontSizeRatio":1.8,"compactConversationMap":false}}"""
         val result = SyncSettingsContract.applyChanges(
             current,
             listOf(SyncSettingsContract.Change("extra_setting", SyncSettingsContract.PREFERENCES_KEY, "upsert", legacyPayload)),
@@ -102,6 +107,7 @@ class SyncSettingsContractTest {
         assertFalse(result.displaySetting.showMessageJumper)
         assertEquals(0.9f, result.displaySetting.fontSizeRatio, 0.0001f)
         assertEquals(1.25f, result.displaySetting.messageBlockTitleFontSizeRatio, 0.0001f)
+        assertTrue(result.displaySetting.compactConversationMap)
     }
 
     @Test

@@ -456,6 +456,16 @@ fun SettingPreferencesUIPage(vm: SettingVM = koinViewModel()) {
                             }
                         }
                     }
+                    switchItem(
+                        checked = displaySetting.compactConversationMap,
+                        onCheckedChange = {
+                            updateDisplaySetting(displaySetting.copy(compactConversationMap = it))
+                        },
+                        headlineContent = { Text("消息地图紧凑模式") },
+                        supportingContent = {
+                            Text("进入消息地图时自动隐藏输入栏与展开按钮，顶部搜索栏改为上翻页键并支持长按搜索（仅本机生效，不同步到云端）")
+                        },
+                    )
                 }
             }
 

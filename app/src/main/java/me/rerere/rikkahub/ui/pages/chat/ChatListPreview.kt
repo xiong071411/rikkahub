@@ -1,10 +1,12 @@
 package me.rerere.rikkahub.ui.pages.chat
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -42,9 +44,15 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -194,6 +202,30 @@ internal fun ChatListPreview(
 ) {
     var searchQuery by rememberSaveable { mutableStateOf("") }
     val query = searchQuery.trim()
+    val compactMapMode = settings.displaySetting.compactConversationMap
+    var compactSearchExpanded by remember { mutableStateOf(searchQuery.isNotBlank()) }
+    val searchFocusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val hapticFeedback = LocalHapticFeedback.current
+
+    fun closeCompactSearch() {
+        searchQuery = ""
+        compactSearchExpanded = false
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+    }
+
+    LaunchedEffect(compactMapMode, compactSearchExpanded) {
+        if (compactMapMode && compactSearchExpanded) {
+            searchFocusRequester.requestFocus()
+            keyboardController?.show()
+        }
+    }
+
+    BackHandler(enabled = compactMapMode && compactSearchExpanded) {
+        closeCompactSearch()
+    }
 
     // 长对话里逐条做正则清洗很慢，放到后台算；没算完时为 null。
     // 生成中节点每个 chunk 都在变，conflate 掉中间状态，只算最新的
@@ -341,18 +373,19 @@ internal fun ChatListPreview(
         snapshotFlow { searchQuery.trim() }.drop(1).collect { listState.scrollToItem(0) }
     }
 
-    // 搜索框与最上方/最下方轮次定位键浮在列表外；为定位键预留固定留白，避免滚到目标轮次卡片后被按钮挡住
+    // 搜索框与最上方/最下方轮次定位键浮在列表外；紧凑模式下顶部仅占一行，最大化释放手表小屏可视区
     val searchBarTop = innerPadding.calculateTopPadding() + 8.dp
-    val topControlsHeight = if (showRoundNavigationSlots) {
-        PreviewSearchBarHeight + 8.dp + PreviewRoundJumpButtonHeight + 10.dp
-    } else {
-        PreviewSearchBarHeight + 12.dp
+    val topControlsHeight = when {
+        compactMapMode && compactSearchExpanded -> PreviewSearchBarHeight + 10.dp
+        compactMapMode -> CompactPreviewTopBarHeight + 10.dp
+        showRoundNavigationSlots -> PreviewSearchBarHeight + 8.dp + PreviewRoundJumpButtonHeight + 10.dp
+        else -> PreviewSearchBarHeight + 12.dp
     }
     val listTop = searchBarTop + topControlsHeight
-    val listBottom = innerPadding.calculateBottomPadding() + if (showRoundNavigationSlots) {
-        PreviewRoundJumpButtonHeight + 24.dp
-    } else {
-        32.dp
+    val listBottom = innerPadding.calculateBottomPadding() + when {
+        showRoundNavigationSlots -> PreviewRoundJumpButtonHeight + 20.dp
+        compactMapMode -> 16.dp
+        else -> 32.dp
     }
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
@@ -445,26 +478,55 @@ internal fun ChatListPreview(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            PreviewSearchBar(
-                query = searchQuery,
-                onQueryChange = { searchQuery = it },
-                resultCount = filteredNavigationTargets,
-                totalCount = totalNavigationTargets,
-            )
-
-            val renderedPrevTarget = remember { mutableStateOf<PreviewRoundJumpTarget?>(null) }
-            if (prevRoundTarget != null) renderedPrevTarget.value = prevRoundTarget
-            AnimatedVisibility(
-                visible = prevRoundTarget != null,
-                enter = fadeIn(),
-                exit = fadeOut(),
-            ) {
-                val target = prevRoundTarget ?: renderedPrevTarget.value ?: return@AnimatedVisibility
-                PreviewRoundJumpButton(
-                    isUp = true,
-                    label = formatRoundJumpLabel(target, isUp = true),
-                    onClick = { scrollToPreviewRound(target) },
+            if (compactMapMode) {
+                if (compactSearchExpanded) {
+                    PreviewSearchBar(
+                        query = searchQuery,
+                        onQueryChange = { searchQuery = it },
+                        resultCount = filteredNavigationTargets,
+                        totalCount = totalNavigationTargets,
+                        focusRequester = searchFocusRequester,
+                        onCloseSearch = ::closeCompactSearch,
+                    )
+                } else {
+                    val topLabel = prevRoundTarget?.let { formatRoundJumpLabel(it, isUp = true) }
+                        ?: if (totalNavigationTargets > 0) {
+                            "已在顶部 · 长按搜索 ($totalNavigationTargets)"
+                        } else {
+                            "长按搜索"
+                        }
+                    CompactPreviewTopNavButton(
+                        label = topLabel,
+                        hasPrevTarget = prevRoundTarget != null,
+                        onClick = { prevRoundTarget?.let(::scrollToPreviewRound) },
+                        onLongClick = {
+                            hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                            compactSearchExpanded = true
+                        },
+                    )
+                }
+            } else {
+                PreviewSearchBar(
+                    query = searchQuery,
+                    onQueryChange = { searchQuery = it },
+                    resultCount = filteredNavigationTargets,
+                    totalCount = totalNavigationTargets,
                 )
+
+                val renderedPrevTarget = remember { mutableStateOf<PreviewRoundJumpTarget?>(null) }
+                if (prevRoundTarget != null) renderedPrevTarget.value = prevRoundTarget
+                AnimatedVisibility(
+                    visible = prevRoundTarget != null,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                ) {
+                    val target = prevRoundTarget ?: renderedPrevTarget.value ?: return@AnimatedVisibility
+                    PreviewRoundJumpButton(
+                        isUp = true,
+                        label = formatRoundJumpLabel(target, isUp = true),
+                        onClick = { scrollToPreviewRound(target) },
+                    )
+                }
             }
         }
 
@@ -493,6 +555,7 @@ internal fun ChatListPreview(
 }
 
 private val PreviewSearchBarHeight = 52.dp
+private val CompactPreviewTopBarHeight = 40.dp
 private val PreviewRoundJumpButtonHeight = 36.dp
 private const val PreviewEmptyKey = "PreviewEmpty"
 
@@ -595,13 +658,79 @@ private fun PreviewRoundJumpButton(
 }
 
 @Composable
+private fun CompactPreviewTopNavButton(
+    label: String,
+    hasPrevTarget: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val containerColor = if (hasPrevTarget) {
+        colors.secondaryContainer.copy(alpha = 0.94f)
+    } else {
+        colors.surfaceContainerHigh.copy(alpha = 0.92f)
+    }
+    val contentColor = if (hasPrevTarget) {
+        colors.onSecondaryContainer
+    } else {
+        colors.onSurfaceVariant
+    }
+    Surface(
+        shape = CircleShape,
+        color = containerColor,
+        contentColor = contentColor,
+        tonalElevation = 4.dp,
+        shadowElevation = 2.dp,
+        border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.45f)),
+        modifier = modifier
+            .fillMaxWidth()
+            .height(CompactPreviewTopBarHeight)
+            .clip(CircleShape)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+            ),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = HugeIcons.ArrowUp01,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+                tint = if (hasPrevTarget) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.55f),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Icon(
+                imageVector = HugeIcons.Search01,
+                contentDescription = "长按搜索",
+                modifier = Modifier.size(15.dp),
+                tint = contentColor.copy(alpha = 0.65f),
+            )
+        }
+    }
+}
+
+@Composable
 private fun PreviewSearchBar(
     query: String,
     onQueryChange: (String) -> Unit,
     resultCount: Int,
     totalCount: Int,
+    focusRequester: FocusRequester? = null,
+    onCloseSearch: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
+    val showClearOrClose = query.isNotEmpty() || onCloseSearch != null
     Surface(
         modifier = modifier
             .fillMaxWidth()
@@ -640,17 +769,27 @@ private fun PreviewSearchBar(
                         color = MaterialTheme.colorScheme.onSurface,
                     ),
                     cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(focusRequester?.let { Modifier.focusRequester(it) } ?: Modifier),
                 )
             }
             Text(
                 text = if (query.isBlank()) "$totalCount" else "$resultCount / $totalCount",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(end = if (query.isEmpty()) 12.dp else 0.dp),
+                modifier = Modifier.padding(end = if (!showClearOrClose) 12.dp else 0.dp),
             )
-            if (query.isNotEmpty()) {
-                IconButton(onClick = { onQueryChange("") }) {
+            if (showClearOrClose) {
+                IconButton(
+                    onClick = {
+                        if (query.isNotEmpty()) {
+                            onQueryChange("")
+                        } else {
+                            onCloseSearch?.invoke()
+                        }
+                    }
+                ) {
                     Icon(
                         imageVector = HugeIcons.Cancel01,
                         contentDescription = stringResource(R.string.chat_page_cancel),
