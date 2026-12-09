@@ -42,7 +42,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -253,6 +253,7 @@ fun ChatMessageBlockSliceCard(
         verticalArrangement = Arrangement.spacedBy(if (showBubble) 0.dp else 6.dp),
     ) {
         if (isFirstSlice) {
+            val chatFontFamily = LocalChatFontFamily.current ?: rememberChatFontFamily(displaySetting)
             MessageBlockHeaderBar(
                 index = globalBlockIndex,
                 totalCount = totalBlocksInMessage,
@@ -261,6 +262,8 @@ fun ChatMessageBlockSliceCard(
                 isCollapsed = isCollapsed,
                 attachedToBubble = showBubble && !isCollapsed && sliceContent.isNotBlank(),
                 bubbleAlpha = displaySetting.bubbleOpacity,
+                titleFontSizeRatio = displaySetting.messageBlockTitleFontSizeRatio,
+                chatFontFamily = chatFontFamily,
                 onToggleCollapse = onToggleCollapse,
             )
         }
@@ -325,6 +328,8 @@ private fun MessageBlockHeaderBar(
     isCollapsed: Boolean,
     attachedToBubble: Boolean,
     bubbleAlpha: Float,
+    titleFontSizeRatio: Float,
+    chatFontFamily: FontFamily,
     onToggleCollapse: () -> Unit,
 ) {
     val clipboard = LocalClipboard.current
@@ -341,6 +346,13 @@ private fun MessageBlockHeaderBar(
         label = "MessageBlockArrowRotation",
     )
     val colors = MaterialTheme.colorScheme
+    val clampedRatio = titleFontSizeRatio.coerceIn(0.5f, 2.0f)
+    val baseTitleStyle = MaterialTheme.typography.titleSmallEmphasized
+    val titleStyle = baseTitleStyle.copy(
+        fontSize = baseTitleStyle.fontSize * clampedRatio,
+        lineHeight = baseTitleStyle.lineHeight * clampedRatio,
+        fontFamily = chatFontFamily,
+    )
     val shape = if (attachedToBubble) {
         RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 0.dp, bottomEnd = 0.dp)
     } else {
@@ -365,6 +377,7 @@ private fun MessageBlockHeaderBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            // 序号徽标保持固定尺寸，不随标题字号放大挤占横向空间
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
@@ -380,10 +393,8 @@ private fun MessageBlockHeaderBar(
             }
             Text(
                 text = title,
-                style = MaterialTheme.typography.titleSmallEmphasized,
+                style = titleStyle,
                 color = colors.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
             if (copyContent.isNotBlank()) {

@@ -44,7 +44,7 @@ object MessageBlockParser {
     private const val FALLBACK_PLAIN_TARGET_CHARS = 2000
     private const val MAX_RENDER_SLICE_CHARS = 2800
     private const val PREFERRED_SUBHEADING_SLICE_CHARS = 900
-    private const val MAX_TITLE_LENGTH = 48
+    private const val MAX_TITLE_LENGTH = 80
     private const val MAX_PREVIEW_LENGTH = 160
     private const val MAX_CACHE_ENTRIES = 64
 

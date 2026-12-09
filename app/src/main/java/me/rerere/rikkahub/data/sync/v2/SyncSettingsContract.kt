@@ -40,6 +40,11 @@ object SyncSettingsContract {
     )
     val sharedFields =
         collectionFields.values.toSet() + legacyAiFields + preferenceFields + setOf("assistants", "providers")
+    // 设备屏幕密度不同，字号设置只留在本机，不参与云同步也不被远端覆盖。
+    val localOnlyDisplayFields = setOf(
+        "fontSizeRatio",
+        "messageBlockTitleFontSizeRatio",
+    )
     val localOnlyFields = mapOf(
         "init" to "内存加载状态，不持久化",
         "developerMode" to "设备调试状态", "networkSetting" to "设备网络与代理凭据",
@@ -138,6 +143,7 @@ object SyncSettingsContract {
     private fun transformDisplay(value: JsonObject, transform: (String) -> String): JsonObject {
         val display = value["displaySetting"] as? JsonObject ?: return value
         val updated = display.toMutableMap()
+        localOnlyDisplayFields.forEach(updated::remove)
         val avatar = display["userAvatar"] as? JsonObject
         if (avatar?.get("url") != null) {
             updated["userAvatar"] =

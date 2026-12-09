@@ -5,14 +5,18 @@ import android.graphics.Typeface
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -32,6 +36,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -47,6 +52,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.rerere.hugeicons.HugeIcons
+import me.rerere.hugeicons.stroke.ArrowDown01
+import me.rerere.hugeicons.stroke.Copy01
 import me.rerere.hugeicons.stroke.Delete02
 import me.rerere.hugeicons.stroke.FileImport
 import me.rerere.rikkahub.R
@@ -352,7 +359,7 @@ fun SettingPreferencesUIPage(vm: SettingVM = koinViewModel()) {
                     )
                     formItem(
                         headlineContent = { Text(stringResource(R.string.setting_display_page_font_size_title)) },
-                        trailingContent = { CardGroupValue("${(displaySetting.fontSizeRatio * 100).toInt()}%") },
+                        trailingContent = { CardGroupValue("${(displaySetting.fontSizeRatio * 100).roundToInt()}%") },
                     ) {
                         Slider(
                             value = displaySetting.fontSizeRatio,
@@ -378,6 +385,75 @@ fun SettingPreferencesUIPage(vm: SettingVM = koinViewModel()) {
                                     fontFamily = chatFontFamily
                                 )
                             )
+                        }
+                    }
+                    formItem(
+                        headlineContent = { Text("消息块标题字体大小") },
+                        supportingContent = { Text("独立调整折叠标题栏字号（仅本机生效，不同步到云端）") },
+                        trailingContent = {
+                            CardGroupValue("${(displaySetting.messageBlockTitleFontSizeRatio * 100).roundToInt()}%")
+                        },
+                    ) {
+                        val titleRatio = displaySetting.messageBlockTitleFontSizeRatio.coerceIn(0.5f, 2f)
+                        Slider(
+                            value = titleRatio,
+                            onValueChange = {
+                                updateDisplaySetting(displaySetting.copy(messageBlockTitleFontSizeRatio = it))
+                            },
+                            valueRange = 0.5f..2f,
+                            steps = 11,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        val colors = MaterialTheme.colorScheme
+                        val baseTitleStyle = MaterialTheme.typography.titleSmallEmphasized
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                            color = colors.surfaceContainerHigh,
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(colors.secondaryContainer)
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                ) {
+                                    Text(
+                                        text = "3/15",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.onSecondaryContainer,
+                                        maxLines = 1,
+                                    )
+                                }
+                                Text(
+                                    text = "第 22 题（16 分，铅蓄电池与废旧铅膏回收流程）",
+                                    style = baseTitleStyle.copy(
+                                        fontSize = baseTitleStyle.fontSize * titleRatio,
+                                        lineHeight = baseTitleStyle.lineHeight * titleRatio,
+                                        fontFamily = chatFontFamily,
+                                    ),
+                                    color = colors.onSurface,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Icon(
+                                    imageVector = HugeIcons.Copy01,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(15.dp),
+                                    tint = colors.onSurfaceVariant,
+                                )
+                                Icon(
+                                    imageVector = HugeIcons.ArrowDown01,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                    tint = colors.onSurfaceVariant,
+                                )
+                            }
                         }
                     }
                 }

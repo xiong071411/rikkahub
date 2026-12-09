@@ -262,6 +262,20 @@ class CanonicalSyncHashTest {
     }
 
     @Test
+    fun `extra_setting ignores local-only font size fields when normalizing and hashing`() {
+        val withLegacyFonts = """{"themeId":"default","displaySetting":{"showMessageJumper":true,"fontSizeRatio":1.5,"messageBlockTitleFontSizeRatio":1.25}}"""
+        val withoutFonts = """{"themeId":"default","displaySetting":{"showMessageJumper":true}}"""
+
+        val (norm1, hash1) = CanonicalSyncHash.normalizeAndComputeHash("extra_setting", withLegacyFonts)
+        val (norm2, hash2) = CanonicalSyncHash.normalizeAndComputeHash("extra_setting", withoutFonts)
+
+        assertEquals(hash2, hash1)
+        assertFalse(norm1.contains("fontSizeRatio"))
+        assertFalse(norm1.contains("messageBlockTitleFontSizeRatio"))
+        assertEquals(norm2, norm1)
+    }
+
+    @Test
     fun `normalizeAndComputeHash matches separate normalizeEntityPayload and computeSemanticHash`() {
         val raw = """
             {

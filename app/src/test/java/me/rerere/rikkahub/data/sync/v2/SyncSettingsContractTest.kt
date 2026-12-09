@@ -29,13 +29,15 @@ class SyncSettingsContractTest {
     }
 
     @Test
-    fun `new device receives all shared settings while keeping device credentials`() {
+    fun `new device receives all shared settings while keeping device credentials and local font sizes`() {
         val source = Settings(
             dynamicColor = false, themeId = "my-theme",
             displaySetting = DisplaySetting(
                 messageJumperOnLeft = true,
                 showMessageJumper = false,
                 fontSizeRatio = 1.3f,
+                messageBlockTitleFontSizeRatio = 1.5f,
+                enableReadingResume = false,
                 enableChemicalStructureRendering = true,
             ),
             fastModelReasoningLevel = ReasoningLevel.HIGH,
@@ -47,20 +49,59 @@ class SyncSettingsContractTest {
             enableTitleDatePrefix = true,
             titlePrompt = "", webServerAccessPassword = "source-private-password",
         )
-        val target = Settings(syncServerConfig = SyncServerConfig(authToken = "target-only-token"), webServerAccessPassword = "target-private")
+        val target = Settings(
+            displaySetting = DisplaySetting(
+                fontSizeRatio = 0.85f,
+                messageBlockTitleFontSizeRatio = 0.75f,
+            ),
+            syncServerConfig = SyncServerConfig(authToken = "target-only-token"),
+            webServerAccessPassword = "target-private",
+        )
         val extras = SyncSettingsContract.buildExtraSettings(source, JsonInstant, null)
         val changes = extras.map { (key, payload) -> SyncSettingsContract.Change("extra_setting", key, "upsert", payload) }
         val actual = SyncSettingsContract.applyChanges(target, changes, JsonInstant, File("/device/files"))
         val expectedJson = JsonInstant.encodeToJsonElement(source).jsonObject
         val actualJson = JsonInstant.encodeToJsonElement(actual).jsonObject
-        (SyncSettingsContract.sharedFields - setOf("assistants", "providers")).forEach { field ->
+        (SyncSettingsContract.sharedFields - setOf("assistants", "providers", "displaySetting")).forEach { field ->
             assertEquals(field, expectedJson[field], actualJson[field])
         }
+        val expectedDisplayWithoutFontSize = expectedJson.getValue("displaySetting").jsonObject
+            .filterKeys { it !in SyncSettingsContract.localOnlyDisplayFields }
+        val actualDisplayWithoutFontSize = actualJson.getValue("displaySetting").jsonObject
+            .filterKeys { it !in SyncSettingsContract.localOnlyDisplayFields }
+        assertEquals(expectedDisplayWithoutFontSize, actualDisplayWithoutFontSize)
+
         assertEquals(target.syncServerConfig, actual.syncServerConfig)
         assertEquals("target-private", actual.webServerAccessPassword)
         assertFalse(extras.values.joinToString().contains("source-private-password"))
+        assertFalse(extras.getValue(SyncSettingsContract.PREFERENCES_KEY).contains("fontSizeRatio"))
+        assertFalse(extras.getValue(SyncSettingsContract.PREFERENCES_KEY).contains("messageBlockTitleFontSizeRatio"))
+        assertEquals(0.85f, actual.displaySetting.fontSizeRatio, 0.0001f)
+        assertEquals(0.75f, actual.displaySetting.messageBlockTitleFontSizeRatio, 0.0001f)
         assertTrue(actual.displaySetting.messageJumperOnLeft)
+        assertFalse(actual.displaySetting.enableReadingResume)
         assertTrue(actual.displaySetting.enableChemicalStructureRendering)
+    }
+
+    @Test
+    fun `legacy cloud preferences carrying fontSizeRatio do not overwrite local device font sizes`() {
+        val current = Settings(
+            displaySetting = DisplaySetting(
+                showMessageJumper = true,
+                fontSizeRatio = 0.9f,
+                messageBlockTitleFontSizeRatio = 1.25f,
+            ),
+        )
+        val legacyPayload = """{"displaySetting":{"showMessageJumper":false,"fontSizeRatio":1.75,"messageBlockTitleFontSizeRatio":1.8}}"""
+        val result = SyncSettingsContract.applyChanges(
+            current,
+            listOf(SyncSettingsContract.Change("extra_setting", SyncSettingsContract.PREFERENCES_KEY, "upsert", legacyPayload)),
+            JsonInstant,
+            File("/files"),
+        )
+        assertFalse(result.displaySetting.showMessageJumper)
+        assertEquals(0.9f, result.displaySetting.fontSizeRatio, 0.0001f)
+        assertEquals(1.25f, result.displaySetting.messageBlockTitleFontSizeRatio, 0.0001f)
     }
 
     @Test
