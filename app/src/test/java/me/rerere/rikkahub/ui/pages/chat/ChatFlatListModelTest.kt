@@ -133,9 +133,11 @@ class ChatFlatListModelTest {
         val block2Flat = blocks[2].flatIndex
         val block2SecondSlice = block2Flat + 1
 
-        // 向下跳：块 0 -> 块 1 -> 块 2
+        // 向下跳：块 0 -> 块 1 -> 块 2 -> 列表底部占位项（ScrollBottomKey）
         assertEquals(block1Flat, model.findNextJumpTarget(block0Flat))
         assertEquals(block2Flat, model.findNextJumpTarget(block1Flat))
+        assertEquals(model.items.size, model.findNextJumpTarget(block2Flat, totalItemsCount = model.items.size + 1))
+        assertEquals(model.items.size, model.findNextJumpTarget(block2SecondSlice, totalItemsCount = model.items.size + 1))
 
         // 向上跳：停在长块第 2 个切片时，第一次先回到当前块首片
         assertEquals(block2Flat, model.findPreviousJumpTarget(block2SecondSlice, firstVisibleItemScrollOffset = 0, minBackToTopOffsetPx = 100))
@@ -143,6 +145,47 @@ class ChatFlatListModelTest {
         assertEquals(block2Flat, model.findPreviousJumpTarget(block2Flat, firstVisibleItemScrollOffset = 220, minBackToTopOffsetPx = 100))
         // 已在块首顶部时，再次点向上跳到上一块
         assertEquals(block1Flat, model.findPreviousJumpTarget(block2Flat, firstVisibleItemScrollOffset = 10, minBackToTopOffsetPx = 100))
+    }
+
+    @Test
+    fun `un-chunked last message jumps down to list bottom spacer and jumps back to its top`() {
+        val userNode = MessageNode(messages = listOf(UIMessage.user("分析试卷")))
+        val longReply = buildString {
+            repeat(6) { i ->
+                appendLine("### 第 ${i + 1} 题")
+                appendLine("这是未开启消息分块时的长助手回复内容。".repeat(12))
+                appendLine()
+            }
+        }
+        val assistantNode = MessageNode(messages = listOf(UIMessage.assistant(longReply)))
+
+        val model = ChatFlatListModel.build(
+            nodes = listOf(userNode, assistantNode),
+            assistant = Assistant(enableMessageBlocks = false),
+            loading = false,
+            compressing = false,
+        )
+
+        assertEquals(2, model.items.size)
+        assertEquals(listOf(0, 1), model.jumpAnchorFlatIndices)
+
+        // 列表末尾包含 ScrollBottomKey（总项数 3）：用户消息 -> 最后一条助手消息 -> 底部占位项
+        assertEquals(1, model.findNextJumpTarget(0, totalItemsCount = 3))
+        assertEquals(2, model.findNextJumpTarget(1, totalItemsCount = 3))
+        // 列表末尾还包含 ConversationSystemPrompt + ScrollBottomKey（总项数 4）时同样滚到最末项
+        assertEquals(3, model.findNextJumpTarget(1, totalItemsCount = 4))
+        // 已停在底部占位项时不越界
+        assertEquals(2, model.findNextJumpTarget(2, totalItemsCount = 3))
+
+        // 从底部占位项向上跳，应先回到最后一条消息顶部，而不是跳过它直达用户消息
+        assertEquals(
+            1,
+            model.findPreviousJumpTarget(
+                firstVisibleItemIndex = 2,
+                firstVisibleItemScrollOffset = 0,
+                minBackToTopOffsetPx = 100,
+            ),
+        )
     }
 
     @Test

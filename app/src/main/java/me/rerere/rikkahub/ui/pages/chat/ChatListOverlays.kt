@@ -156,7 +156,10 @@ internal fun BoxScope.MessageJumper(
             Surface(
                 onClick = {
                     onUserJump()
-                    val target = flatModel.findNextJumpTarget(state.firstVisibleItemIndex)
+                    val target = flatModel.findNextJumpTarget(
+                        firstVisibleItemIndex = state.firstVisibleItemIndex,
+                        totalItemsCount = state.layoutInfo.totalItemsCount,
+                    )
                     scope.launch {
                         state.animateScrollToItem(target)
                     }

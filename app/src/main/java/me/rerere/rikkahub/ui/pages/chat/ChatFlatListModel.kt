@@ -138,19 +138,29 @@ data class ChatFlatListModel(
         if (currentAnchorIdx < 0) return 0
         val currentAnchor = jumpAnchorFlatIndices[currentAnchorIdx]
 
-        // 已向下滚动超过阈值，或者停在当前逻辑块的后续切片/尾部上：先回本块开头
-        if (clamped > currentAnchor || firstVisibleItemScrollOffset > minBackToTopOffsetPx) {
+        // 已向下滚动超过阈值，或者停在当前逻辑块的后续切片/尾部占位项（含 ScrollBottomKey）上：先回本块开头
+        if (firstVisibleItemIndex > currentAnchor || firstVisibleItemScrollOffset > minBackToTopOffsetPx) {
             return currentAnchor
         }
         return if (currentAnchorIdx > 0) jumpAnchorFlatIndices[currentAnchorIdx - 1] else 0
     }
 
-    /** 查找向下跳转的目标 flatIndex（下一个消息或逻辑消息块的开头）。 */
-    fun findNextJumpTarget(firstVisibleItemIndex: Int): Int {
-        if (items.isEmpty()) return 0
+    /**
+     * 查找向下跳转的目标 LazyColumn 索引：
+     * - 存在下一个消息或逻辑消息块锚点时，返回该锚点下标；
+     * - 已处于最后一条消息或最后一个逻辑消息块（后面无更多锚点）时，
+     *   返回列表最末项下标（即底部占位项 ScrollBottomKey），让最后一条消息（无论是否开启分块）都能平滑滚到界面最底部。
+     */
+    fun findNextJumpTarget(
+        firstVisibleItemIndex: Int,
+        totalItemsCount: Int = items.size,
+    ): Int {
+        val lastScrollableIndex = (totalItemsCount - 1).coerceAtLeast(0)
+        if (items.isEmpty()) return lastScrollableIndex
+        if (firstVisibleItemIndex >= items.size) return lastScrollableIndex
         val clamped = firstVisibleItemIndex.coerceIn(0, items.lastIndex)
         val next = jumpAnchorFlatIndices.firstOrNull { it > clamped }
-        return next ?: items.lastIndex
+        return next ?: maxOf(items.lastIndex, lastScrollableIndex)
     }
 
     /** 查找当前视口顶部所处的逻辑消息块（用于消息地图高亮与自动定位）。 */
