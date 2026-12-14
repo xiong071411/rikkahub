@@ -113,6 +113,8 @@ private const val CONVERSATION_REPAIR_VERSION = "1"
 private const val PULL_PAGE_LIMIT = 200
 private const val PUSH_BATCH_LIMIT = 150
 private const val FILE_CHECK_BATCH_LIMIT = 500
+private const val RECENT_ATTACHMENT_WINDOW_MS = 7L * 24L * 60L * 60L * 1000L
+private val PERMANENT_ATTACHMENT_DIRS = setOf("avatar", "fonts", "skills")
 
 // ==================== Sync V2 传输 DTO ====================
 
@@ -124,6 +126,10 @@ data class SyncV2InfoResponseDto(
     val current_revision: Long = 0L,
     val server_time: Long = 0L,
     val unresolved_conflicts: Int = 0,
+    val supports_auto_merge: Boolean = false,
+    val supports_events_stream: Boolean = false,
+    val supports_server_memory_consolidation: Boolean = false,
+    val supports_file_meta: Boolean = false,
 )
 
 @Serializable
@@ -175,6 +181,7 @@ data class SyncV2PushRequestDto(
     val device_id: String,
     val device_name: String,
     val server_id: String = "",
+    val auto_merge: Boolean = false,
     val mutations: List<SyncV2MutationItemDto> = emptyList(),
 )
 
@@ -233,6 +240,30 @@ data class FilesCheckResponseDto(
     val missing_paths: List<String> = emptyList(),
 )
 
+@Serializable
+data class FilesMetaRequestDto(
+    val paths: List<String>,
+)
+
+@Serializable
+data class FileMetaItemDto(
+    val exists: Boolean = false,
+    val size: Long = 0L,
+    val sha256: String = "",
+    val updated_at: Long = 0L,
+)
+
+@Serializable
+data class FilesMetaResponseDto(
+    val files: Map<String, FileMetaItemDto> = emptyMap(),
+)
+
+data class LocalAttachmentCleanupResult(
+    val deletedFiles: Int,
+    val freedBytes: Long,
+    val skippedUnverified: Int,
+)
+
 data class SyncSummary(
     val pulledConversations: Int,
     val pushedConversations: Int,
@@ -240,6 +271,8 @@ data class SyncSummary(
     val syncedProviders: Int,
     val syncedFiles: Int,
     val conflictsDetected: Int = 0,
+    val mergedCount: Int = 0,
+    val skippedOldFiles: Int = 0,
     val currentRevision: Long = 0L,
     val serverTimestamp: Long,
     val warnings: List<String> = emptyList(),
@@ -248,12 +281,13 @@ data class SyncSummary(
         if (warnings.isNotEmpty()) {
             return "其他数据已同步，${warnings.size} 个工作区需要处理，请查看页面提示"
         }
+        val mergeSuffix = if (mergedCount > 0) "，自动合并 $mergedCount 项" else ""
         val conflictSuffix = if (conflictsDetected > 0) {
             "，保护冲突 $conflictsDetected 项"
         } else {
             ""
         }
-        return "同步完成 (Rev #$currentRevision)：拉取 $pulledConversations 条、推送 $pushedConversations 条$conflictSuffix"
+        return "同步完成 (Rev #$currentRevision)：拉取 $pulledConversations 条、推送 $pushedConversations 条$mergeSuffix$conflictSuffix"
     }
 }
 
@@ -422,6 +456,20 @@ class IncrementalSyncEngine(
 
     private val _syncWarnings = MutableStateFlow<List<String>>(emptyList())
     val syncWarnings: StateFlow<List<String>> = _syncWarnings.asStateFlow()
+
+    private val _serverSupportsEvents = MutableStateFlow(false)
+    val serverSupportsEvents: StateFlow<Boolean> = _serverSupportsEvents.asStateFlow()
+
+    private val _serverSupportsMemoryConsolidation = MutableStateFlow(false)
+    val serverSupportsMemoryConsolidation: StateFlow<Boolean> = _serverSupportsMemoryConsolidation.asStateFlow()
+
+    suspend fun getClientDeviceId(config: SyncServerConfig): String = getOrCreateClientDeviceId(config)
+
+    suspend fun getCurrentCursor(): Long = syncV2Dao.getMetaValue(META_CURSOR)?.toLongOrNull() ?: 0L
+
+    suspend fun resetAttachmentBaselineScan() {
+        syncV2Dao.upsertMeta(SyncMetaEntity(META_ATTACHMENT_BASELINE_SCANNED, "0"))
+    }
 
     private val defaultDeviceName: String by lazy {
         val mfr = runCatching { Build.MANUFACTURER }.getOrNull().orEmpty()
@@ -623,6 +671,8 @@ class IncrementalSyncEngine(
 
                     reportProgress("正在验证 Sync V2 服务器与修订基线...")
                     val serverInfo = fetchServerInfo(baseUrl, token)
+                    _serverSupportsEvents.value = serverInfo.supports_events_stream
+                    _serverSupportsMemoryConsolidation.value = serverInfo.supports_server_memory_consolidation
                     require("memory_file" in serverInfo.supported_entity_types) {
                         "服务端尚未支持记忆与完整偏好同步，请先升级服务端（客户端至少需要记忆同步能力）"
                     }
@@ -813,6 +863,7 @@ class IncrementalSyncEngine(
                         .sortedWith(compareBy({ entityPushPriority[it.entityType] ?: 99 }, { it.id }))
 
                     var pushedConvCount = 0
+                    var mergedCount = 0
                     var latestKnownRevision = cursor
 
                     if (outboxEntries.isNotEmpty()) {
@@ -826,11 +877,13 @@ class IncrementalSyncEngine(
                                 deviceName = clientDeviceName,
                                 serverId = serverInfo.server_id,
                                 batch = batch,
+                                autoMerge = serverInfo.supports_auto_merge,
                             )
                             pushedConvCount += pushOutcome.pushedConversations
                             syncedAssistantsCount += pushOutcome.pushedAssistants
                             syncedProvidersCount += pushOutcome.pushedProviders
                             conflictsCount += pushOutcome.conflicts
+                            mergedCount += pushOutcome.mergedCount
                             referencedRemoteFiles.addAll(pushOutcome.conflictServerFiles)
                             if (pushOutcome.currentRevision > latestKnownRevision) {
                                 latestKnownRevision = pushOutcome.currentRevision
@@ -855,19 +908,23 @@ class IncrementalSyncEngine(
                         }
                     }
 
-                    // Step 3: 附件校验、上传与原子下载（含断点重试队列 sync_file_queue）
+                    // Step 3: 附件校验、上传与原子下载（含断点重试队列 sync_file_queue 与 7 天保留窗口过滤）
                     val conflictsBeforeFiles = syncV2Dao.getUnresolvedConflicts().size
                     val needFullAttachmentScan = !scannedAllLocalInThisRun &&
                         syncV2Dao.getMetaValue(META_ATTACHMENT_BASELINE_SCANNED) != "1"
-                    val syncedFilesCount = syncAttachments(
+                    val attachmentOutcome = syncAttachments(
                         baseUrl = baseUrl,
                         token = token,
                         serverId = serverInfo.server_id,
                         syncFilesEnabled = config.syncFiles,
+                        onlySyncRecentAttachments7d = config.onlySyncRecentAttachments7d,
+                        serverSupportsFileMeta = serverInfo.supports_file_meta,
                         newlyReferencedRelPaths = referencedRemoteFiles,
                         scanAllLocalMissing = needFullAttachmentScan,
                         onProgress = reportProgress,
                     )
+                    val syncedFilesCount = attachmentOutcome.syncedFiles
+                    val skippedOldFilesCount = attachmentOutcome.skippedOldFiles
                     syncV2Dao.upsertMeta(SyncMetaEntity(META_ATTACHMENT_BASELINE_SCANNED, "1"))
 
                     conflictsCount += (syncV2Dao.getUnresolvedConflicts().size - conflictsBeforeFiles).coerceAtLeast(0)
@@ -892,6 +949,8 @@ class IncrementalSyncEngine(
                             "同步完成（检测到 $conflictsCount 项并发冲突，已完整保护至冲突中心）"
                         } else if (pendingFiles > 0) {
                             "数据同步完成，仍有 $pendingFiles 个附件等待传输"
+                        } else if (mergedCount > 0) {
+                            "同步完成（已自动无损合并 $mergedCount 项并发修改）"
                         } else {
                             "Sync V2 增量同步完成！"
                         }
@@ -904,6 +963,8 @@ class IncrementalSyncEngine(
                         syncedProviders = syncedProvidersCount,
                         syncedFiles = syncedFilesCount,
                         conflictsDetected = conflictsCount,
+                        mergedCount = mergedCount,
+                        skippedOldFiles = skippedOldFilesCount,
                         currentRevision = cursor,
                         serverTimestamp = nowTime,
                         warnings = warnings,
@@ -1059,8 +1120,14 @@ class IncrementalSyncEngine(
         val pushedAssistants: Int,
         val pushedProviders: Int,
         val conflicts: Int,
+        val mergedCount: Int = 0,
         val currentRevision: Long,
         val conflictServerFiles: Set<String>,
+    )
+
+    private data class AttachmentSyncOutcome(
+        val syncedFiles: Int,
+        val skippedOldFiles: Int = 0,
     )
 
     /**
@@ -1576,7 +1643,7 @@ class IncrementalSyncEngine(
     }
 
     /**
-     * 分批向 `/api/sync/v2/push` 提交本地 `sync_outbox` 队列，处理 `applied` / `noop` / `busy` / `conflict`。
+     * 分批向 `/api/sync/v2/push` 提交本地 `sync_outbox` 队列，处理 `applied` / `merged` / `noop` / `busy` / `conflict`。
      */
     private suspend fun pushOutboxBatch(
         baseUrl: String,
@@ -1585,11 +1652,13 @@ class IncrementalSyncEngine(
         deviceName: String,
         serverId: String,
         batch: List<SyncOutboxEntity>,
+        autoMerge: Boolean = false,
     ): PushOutcome {
         val reqDto = SyncV2PushRequestDto(
             device_id = deviceId,
             device_name = deviceName,
             server_id = serverId,
+            auto_merge = autoMerge,
             mutations = batch.map { item ->
                 SyncV2MutationItemDto(
                     mutation_id = item.mutationId,
@@ -1620,6 +1689,7 @@ class IncrementalSyncEngine(
         var pushedAssts = 0
         var pushedProvs = 0
         var conflicts = 0
+        var mergedCount = 0
         val conflictFiles = LinkedHashSet<String>()
 
         for (res in respDto.results) {
@@ -1650,6 +1720,66 @@ class IncrementalSyncEngine(
                             "upsert"
                     })
                     if (res.status == "applied" && outbox.operation == "upsert") {
+                        when (outbox.entityType) {
+                            "conversation" -> pushedConvs++
+                            "assistant" -> pushedAssts++
+                            "provider" -> pushedProvs++
+                        }
+                    }
+                }
+                "merged" -> {
+                    // 服务端已完成三方智能自动合并：直接无感落库合并后的权威版本，不产生冲突记录
+                    mergedCount++
+                    val serverOp = res.server_operation ?: "upsert"
+                    val serverPayload = res.server_payload.orEmpty()
+                    val serverHash = res.server_hash?.takeIf { it.isNotBlank() }
+                        ?: CanonicalSyncHash.computeSemanticHash(outbox.entityType, serverPayload, localFilesDir)
+
+                    if (serverOp != "delete" && serverPayload.isNotBlank()) {
+                        conflictFiles.addAll(
+                            CanonicalSyncHash.extractReferencedFilesFromEntity(
+                                outbox.entityType,
+                                serverPayload,
+                                localFilesDir,
+                            )
+                        )
+                    }
+
+                    val latest = syncV2Dao.getOutboxEntry(outbox.entityType, outbox.entityId)
+                    if (latest != null && latest.mutationId != outbox.mutationId) {
+                        // 推送途中本地又有新编辑：推进基线版本，保留最新本地改动留待下一轮继续合并
+                        syncV2Dao.upsertEntityState(
+                            SyncEntityStateEntity(
+                                entityType = outbox.entityType,
+                                entityId = outbox.entityId,
+                                lastSyncedRevision = res.revision,
+                                lastSyncedHash = serverHash,
+                                deleted = serverOp == "delete",
+                                updatedAt = now,
+                            )
+                        )
+                        if (latest.baseRevision == outbox.baseRevision) {
+                            syncV2Dao.insertOrReplaceOutbox(latest.copy(baseRevision = res.revision))
+                        }
+                        continue
+                    }
+
+                    applyOrStageRemoteChange(
+                        change = SyncV2ChangeItemDto(
+                            revision = res.revision,
+                            entity_type = outbox.entityType,
+                            entity_id = outbox.entityId,
+                            operation = if (serverOp == "delete") "delete" else "upsert",
+                            payload = serverPayload,
+                            content_hash = serverHash,
+                            updated_at = now,
+                        ),
+                        remoteHash = serverHash,
+                        now = now,
+                        forceMemory = true,
+                    )
+                    syncV2Dao.deleteOutboxByMutationId(outbox.mutationId)
+                    if (serverOp == "upsert") {
                         when (outbox.entityType) {
                             "conversation" -> pushedConvs++
                             "assistant" -> pushedAssts++
@@ -1720,6 +1850,7 @@ class IncrementalSyncEngine(
             pushedAssistants = pushedAssts,
             pushedProviders = pushedProvs,
             conflicts = conflicts,
+            mergedCount = mergedCount,
             currentRevision = respDto.current_revision,
             conflictServerFiles = conflictFiles,
         )
@@ -2321,6 +2452,170 @@ class IncrementalSyncEngine(
         }
     }
 
+    private suspend fun resolveProtectedPermanentBlobPaths(): Set<String> {
+        val dao = database?.syncCoverageDao() ?: return emptySet()
+        val protected = HashSet<String>()
+        runCatching {
+            dao.resources().forEach { res ->
+                if (res.deleted || res.payload.isBlank()) return@forEach
+                when (res.entityType) {
+                    "skill_bundle" -> {
+                        runCatching {
+                            json.decodeFromString<me.rerere.rikkahub.data.sync.v2.SkillBundleSyncPayload>(res.payload)
+                                .files.forEach { protected.add(it.blobPath) }
+                        }
+                    }
+                    "file_asset" -> {
+                        runCatching {
+                            val blob = json.decodeFromString<me.rerere.rikkahub.data.sync.v2.SyncBlobFile>(res.payload)
+                            if (blob.path.substringBefore('/') in PERMANENT_ATTACHMENT_DIRS) {
+                                protected.add(blob.blobPath)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return protected
+    }
+
+    private fun isProtectedPermanentAttachment(relPath: String, protectedBlobs: Set<String>): Boolean {
+        val topDir = relPath.substringBefore('/')
+        return topDir in PERMANENT_ATTACHMENT_DIRS || relPath in protectedBlobs
+    }
+
+    private fun fetchRemoteFilesMeta(
+        baseUrl: String,
+        token: String,
+        paths: List<String>,
+    ): Map<String, FileMetaItemDto> {
+        if (paths.isEmpty()) return emptyMap()
+        val result = HashMap<String, FileMetaItemDto>(paths.size)
+        for (chunk in paths.chunked(FILE_CHECK_BATCH_LIMIT)) {
+            val req = Request.Builder()
+                .url(buildUrl(baseUrl, "api/sync/files/meta"))
+                .addHeader("Authorization", "Bearer $token")
+                .post(json.encodeToString(FilesMetaRequestDto(chunk)).toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+            runCatching {
+                okHttpClient.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val dto = json.decodeFromString<FilesMetaResponseDto>(resp.body?.string().orEmpty())
+                        result.putAll(dto.files)
+                    }
+                }
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                logWarn("Fetch remote files meta failed", err)
+            }
+        }
+        return result
+    }
+
+    /**
+     * 手动清理超过 [olderThanDays] 天且已确认安全备份至当前云端的本机大附件缓存。
+     * 绝不自动调用、绝不删除云端文件、绝不删除头像/字体/技能包，也绝不删除尚未确认上传成功的本地新文件。
+     */
+    suspend fun cleanOldUploadedAttachments(
+        config: SyncServerConfig,
+        olderThanDays: Int = 7,
+    ): Result<LocalAttachmentCleanupResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            syncMutex.withLock {
+                val (baseUrl, token) = validateConfigOrThrow(config)
+                val serverInfo = fetchServerInfo(baseUrl, token)
+                val serverId = serverInfo.server_id
+                val cutoffMs = System.currentTimeMillis() - olderThanDays.coerceAtLeast(1) * 24L * 60L * 60L * 1000L
+                val protectedBlobs = resolveProtectedPermanentBlobPaths()
+                val pendingUploads = syncV2Dao.getFileQueueByDirection("upload").mapTo(HashSet()) { it.relativePath }
+                val diskCache = HashMap(fastCache.getAllFileCache())
+
+                val candidateDirs = listOf(
+                    FileFolders.UPLOAD,
+                    FileFolders.MEDIA_CREATION,
+                    "images",
+                    "sync_blobs",
+                )
+                val candidates = mutableListOf<Triple<String, File, String>>()
+                val needRemoteVerify = mutableListOf<FileCheckItemDto>()
+
+                for (dirName in candidateDirs) {
+                    val dir = File(localFilesDir, dirName)
+                    if (!dir.isDirectory) continue
+                    dir.walkTopDown()
+                        .filter { it.isFile && !it.name.startsWith(".sync_") && !it.name.endsWith(".tmp") }
+                        .forEach { file ->
+                            val rel = file.relativeTo(localFilesDir).invariantSeparatorsPath
+                            if (!AttachmentPathNormalizer.isManagedRelativePath(rel)) return@forEach
+                            if (isProtectedPermanentAttachment(rel, protectedBlobs)) return@forEach
+                            if (rel in pendingUploads) return@forEach
+                            val mod = file.lastModified()
+                            if (mod <= 0L || mod >= cutoffMs) return@forEach
+
+                            val size = file.length()
+                            val cached = diskCache[rel]
+                            val sha = if (cached != null && cached.size == size && cached.modified == mod && cached.sha256.isNotBlank()) {
+                                cached.sha256
+                            } else {
+                                runCatching { CanonicalSyncHash.sha256File(file) }.getOrDefault("")
+                            }
+                            if (sha.isBlank()) return@forEach
+                            candidates.add(Triple(rel, file, sha))
+                            val alreadyVerified = cached != null &&
+                                cached.verifiedServerId == serverId &&
+                                cached.verifiedSha256 == sha &&
+                                cached.verifiedSize == size
+                            if (!alreadyVerified) {
+                                needRemoteVerify.add(FileCheckItemDto(path = rel, hash = sha, size = size))
+                            }
+                        }
+                }
+
+                // 未验证过的候选文件先向服务端二次确认存在且哈希一致，绝不误删云端缺失的本地文件
+                val missingOnServer = HashSet<String>()
+                var verifyFailed = false
+                for (chunk in needRemoteVerify.chunked(FILE_CHECK_BATCH_LIMIT)) {
+                    val req = Request.Builder()
+                        .url(buildUrl(baseUrl, "api/sync/files/check"))
+                        .addHeader("Authorization", "Bearer $token")
+                        .post(json.encodeToString(FilesCheckRequestDto(chunk)).toRequestBody(JSON_MEDIA_TYPE))
+                        .build()
+                    runCatching {
+                        okHttpClient.newCall(req).execute().use { resp ->
+                            if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                            val dto = json.decodeFromString<FilesCheckResponseDto>(resp.body?.string().orEmpty())
+                            missingOnServer.addAll(dto.missing_paths)
+                        }
+                    }.onFailure {
+                        verifyFailed = true
+                    }
+                }
+
+                val unverifiedPaths = if (verifyFailed) needRemoteVerify.mapTo(HashSet()) { it.path } else missingOnServer
+                var deletedFiles = 0
+                var freedBytes = 0L
+                var skippedUnverified = 0
+                for ((rel, file, _) in candidates) {
+                    if (rel in unverifiedPaths) {
+                        skippedUnverified++
+                        continue
+                    }
+                    val size = file.length()
+                    if (file.delete()) {
+                        deletedFiles++
+                        freedBytes += size
+                        syncV2Dao.deleteFileQueue("download", rel)
+                    }
+                }
+                LocalAttachmentCleanupResult(
+                    deletedFiles = deletedFiles,
+                    freedBytes = freedBytes,
+                    skippedUnverified = skippedUnverified,
+                )
+            }
+        }
+    }
+
     // ==================== 附件原子同步与断点续传 ====================
 
     private suspend fun syncAttachments(
@@ -2328,10 +2623,12 @@ class IncrementalSyncEngine(
         token: String,
         serverId: String,
         syncFilesEnabled: Boolean,
+        onlySyncRecentAttachments7d: Boolean,
+        serverSupportsFileMeta: Boolean,
         newlyReferencedRelPaths: Set<String>,
         scanAllLocalMissing: Boolean,
         onProgress: (String) -> Unit,
-    ): Int {
+    ): AttachmentSyncOutcome {
         val now = System.currentTimeMillis()
         val downloadCandidates = LinkedHashSet<String>()
         newlyReferencedRelPaths.filterTo(downloadCandidates) { AttachmentPathNormalizer.isManagedRelativePath(it) }
@@ -2405,7 +2702,7 @@ class IncrementalSyncEngine(
 
         if (!syncFilesEnabled) {
             fastCache.upsertFileCacheBatch(pendingCacheWrites.values)
-            return 0
+            return AttachmentSyncOutcome(syncedFiles = 0)
         }
 
         var syncedCount = 0
@@ -2579,9 +2876,30 @@ class IncrementalSyncEngine(
             }
         }
 
-        // 3. 逐个原子下载本地缺失附件
+        // 3. 逐个原子下载本地缺失附件（若开启“仅保留 7 天内附件”，超过 7 天的非白名单云端旧附件跳过不拉取）
         val downloadQueue = syncV2Dao.getFileQueueByDirection("download")
-        downloadQueue.forEachIndexed { idx, item ->
+        val skippedOldRelPaths = HashSet<String>()
+        if (onlySyncRecentAttachments7d && serverSupportsFileMeta && downloadQueue.isNotEmpty()) {
+            val protectedBlobs = resolveProtectedPermanentBlobPaths()
+            val filterCandidates = downloadQueue
+                .map { it.relativePath }
+                .filter { AttachmentPathNormalizer.isManagedRelativePath(it) && it !in coveredTargets }
+                .filterNot { isProtectedPermanentAttachment(it, protectedBlobs) }
+                .distinct()
+            if (filterCandidates.isNotEmpty()) {
+                val cutoffMs = System.currentTimeMillis() - RECENT_ATTACHMENT_WINDOW_MS
+                val metaMap = fetchRemoteFilesMeta(baseUrl, token, filterCandidates)
+                for (rel in filterCandidates) {
+                    val meta = metaMap[rel] ?: continue
+                    if (meta.exists && meta.updated_at in 1L until cutoffMs) {
+                        skippedOldRelPaths.add(rel)
+                        syncV2Dao.deleteFileQueue("download", rel)
+                    }
+                }
+            }
+        }
+        val effectiveDownloadQueue = downloadQueue.filterNot { it.relativePath in skippedOldRelPaths }
+        effectiveDownloadQueue.forEachIndexed { idx, item ->
             val relPath = item.relativePath
             if (!AttachmentPathNormalizer.isManagedRelativePath(relPath) || relPath in coveredTargets) {
                 syncV2Dao.deleteFileQueue("download", relPath)
@@ -2600,7 +2918,7 @@ class IncrementalSyncEngine(
                 return@forEachIndexed
             }
 
-            onProgress("正在下载云端附件 (${idx + 1}/${downloadQueue.size})...")
+            onProgress("正在下载云端附件 (${idx + 1}/${effectiveDownloadQueue.size})...")
             val dlRes = runCatching {
                 downloadFileAtomically(baseUrl, token, relPath, destFile)
             }
@@ -2641,7 +2959,10 @@ class IncrementalSyncEngine(
 
         fastCache.upsertFileCacheBatch(pendingCacheWrites.values)
         coverage?.materializeResources()
-        return syncedCount
+        return AttachmentSyncOutcome(
+            syncedFiles = syncedCount,
+            skippedOldFiles = skippedOldRelPaths.size,
+        )
     }
 
     /**

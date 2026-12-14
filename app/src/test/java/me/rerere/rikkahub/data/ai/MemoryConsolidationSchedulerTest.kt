@@ -508,4 +508,28 @@ class MemoryConsolidationSchedulerTest {
         assertEquals(1, worker.calls.size)
         assertEquals("model unavailable", scheduler.statusOf(memoryId).first().lastRun?.error)
     }
+
+    @Test
+    fun `defers automatic consolidation to server while still allowing manual organize`() = runTest {
+        val scheduler = MemoryConsolidationScheduler(
+            scope = backgroundScope,
+            worker = worker,
+            isAppVisible = { true },
+            shouldDeferAutoConsolidation = { true },
+            idleDelay = 2.minutes,
+            maxPendingTurns = 3,
+        )
+
+        scheduler.finishTurn(chat, pendingTurns = 5)
+        scheduler.onConversationLeft(chat.id)
+        scheduler.onAppHidden()
+        scheduler.resumePending()
+        advanceTimeBy(5.minutes)
+        assertTrue(worker.calls.isEmpty())
+
+        scheduler.organize(memoryId)
+        runCurrent()
+        assertEquals(1, worker.calls.size)
+        assertTrue(worker.calls.single().fullReview)
+    }
 }

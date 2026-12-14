@@ -168,6 +168,13 @@ val dataSourceModule = module {
             worker = get<MemoryConsolidator>(),
             keepAlive = memoryDreamKeepAlive(get<Context>()),
             isAppVisible = { ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) },
+            shouldDeferAutoConsolidation = {
+                val s = get<SettingsStore>().settingsFlow.value
+                s.serverMemoryConsolidation &&
+                    s.syncServerConfig.autoSyncEnabled &&
+                    s.syncServerConfig.authToken.isNotBlank() &&
+                    s.syncServerConfig.serverUrl.trim().startsWith("http")
+            },
         )
     }
 
@@ -326,6 +333,18 @@ val dataSourceModule = module {
             lazyChatService = lazy { get() },
             sshPool = get(),
             appScope = get<AppScope>(),
+        )
+    }
+
+    single {
+        me.rerere.rikkahub.data.sync.engine.AutoSyncCoordinator(
+            context = get(),
+            appScope = get<AppScope>(),
+            settingsStore = get(),
+            syncV2Dao = get(),
+            incrementalSyncEngine = get(),
+            okHttpClient = get(),
+            lazyChatService = lazy { get() },
         )
     }
 

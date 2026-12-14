@@ -33,7 +33,8 @@ object SyncSettingsContract {
     // 独立键兼容 197：旧客户端继续更新 ai_preferences 时，不会覆盖新加入的用户偏好。
     val preferenceFields = setOf(
         "dynamicColor", "themeId", "displaySetting", "fastModelReasoningLevel",
-        "memoryModelId", "memoryModelReasoningLevel", "imageGenerationModelId", "translateModeId",
+        "memoryModelId", "memoryModelReasoningLevel", "serverMemoryConsolidation",
+        "imageGenerationModelId", "translateModeId",
         "translateThinkingBudget", "ocrModelId", "searchCommonOptions", "searchServiceSelected",
         "selectedTTSProviderId", "selectedASRProviderId", "enableAutoCompress", "autoCompressThreshold",
         "enableTitleDatePrefix",

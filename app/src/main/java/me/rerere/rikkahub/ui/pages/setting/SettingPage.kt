@@ -458,6 +458,7 @@ private fun QuickSyncCard(
     onOpenSyncSettings: () -> Unit,
 ) {
     val isSyncing by vm.isSyncing.collectAsStateWithLifecycle()
+    val realtimeConnected by vm.realtimeSyncConnected.collectAsStateWithLifecycle()
     val syncStatusMessage by vm.syncStatusMessage.collectAsStateWithLifecycle()
     val syncErrorMessage by vm.syncErrorMessage.collectAsStateWithLifecycle()
     val unresolvedConflictCount by vm.unresolvedSyncConflictCount.collectAsStateWithLifecycle()
@@ -495,10 +496,11 @@ private fun QuickSyncCard(
             },
             headlineContent = {
                 Text(
-                    text = if (unresolvedConflictCount > 0) {
-                        "云端增量同步 · $unresolvedConflictCount 项冲突"
-                    } else {
-                        "云端增量同步"
+                    text = when {
+                        unresolvedConflictCount > 0 -> "云端自动同步 · $unresolvedConflictCount 项冲突"
+                        isConfigured && syncConfig.autoSyncEnabled && realtimeConnected -> "云端自动同步 · 实时在线"
+                        isConfigured && syncConfig.autoSyncEnabled -> "云端自动同步"
+                        else -> "云端增量同步"
                     },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,

@@ -43,6 +43,7 @@ class SyncSettingsContractTest {
             ),
             fastModelReasoningLevel = ReasoningLevel.HIGH,
             memoryModelId = Uuid.random(), memoryModelReasoningLevel = ReasoningLevel.HIGH,
+            serverMemoryConsolidation = false,
             imageGenerationModelId = Uuid.random(), translateModeId = Uuid.random(), translateThinkingBudget = 2048,
             ocrModelId = Uuid.random(), searchServiceSelected = 1,
             enableAutoCompress = true, autoCompressThreshold = 0.9f,

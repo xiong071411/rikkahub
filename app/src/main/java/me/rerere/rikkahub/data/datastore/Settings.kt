@@ -43,6 +43,8 @@ data class Settings(
     // 记忆整理用的模型，没设置时用快速模型
     val memoryModelId: Uuid? = null,
     val memoryModelReasoningLevel: ReasoningLevel = ReasoningLevel.AUTO,
+    // 开启自动云同步时，由自建服务端统一单点整理记忆，避免多端并发改写记忆冲突
+    val serverMemoryConsolidation: Boolean = true,
     val imageGenerationModelId: Uuid = Uuid.random(),
     val enableAutoTitle: Boolean = true,
     val titlePrompt: String = DEFAULT_TITLE_PROMPT,
@@ -244,6 +246,10 @@ data class SyncServerConfig(
     // 安全加固：默认不内置任何硬编码令牌，必须由用户填入服务端生成的独立 RIKKA_SYNC_TOKEN
     val authToken: String = "",
     val syncFiles: Boolean = true,
+    // 所有网络环境下自动推送与前台实时拉取（填入有效 Token 后默认开启）
+    val autoSyncEnabled: Boolean = true,
+    // 仅在本设备同步 7 天内附件：超过 7 天即使本机没有也不自动拉取，不自动清理本机缓存，不影响云端
+    val onlySyncRecentAttachments7d: Boolean = false,
     val lastSyncTime: Long = 0L,
     val deviceName: String = "",
 )

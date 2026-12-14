@@ -28,7 +28,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -47,21 +46,31 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
+import me.rerere.ai.provider.ModelType
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Alert01
+import me.rerere.hugeicons.stroke.Brain02
+import me.rerere.hugeicons.stroke.Clean
 import me.rerere.hugeicons.stroke.Refresh01
 import me.rerere.hugeicons.stroke.View
 import me.rerere.hugeicons.stroke.ViewOff
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.SyncServerConfig
 import me.rerere.rikkahub.data.db.entity.SyncConflictEntity
+import me.rerere.rikkahub.ui.components.ai.ModelField
+import me.rerere.rikkahub.ui.components.ai.ModelListSheet
+import me.rerere.rikkahub.ui.components.ai.ReasoningButton
+import me.rerere.rikkahub.ui.components.ai.rememberModelListState
 import me.rerere.rikkahub.ui.components.ui.CardGroup
+import me.rerere.rikkahub.ui.components.ui.CardGroupIcon
+import me.rerere.rikkahub.ui.components.ui.switchItem
 import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.ui.pages.backup.BackupVM
 import me.rerere.ui.toast.ToastType
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 // 线程安全单例时间格式化器，避免每次 Compose 重组重复构造 SimpleDateFormat（兼顾手表小屏性能与 GC 开销）
 private val SYNC_TIME_FORMATTER: DateTimeFormatter =
@@ -72,6 +81,15 @@ private fun formatEpochMillis(epochMillis: Long): String {
     return Instant.ofEpochMilli(epochMillis)
         .atZone(ZoneId.systemDefault())
         .format(SYNC_TIME_FORMATTER)
+}
+
+private fun formatBytesReadable(bytes: Long): String {
+    if (bytes <= 0L) return "0 B"
+    val kb = bytes / 1024.0
+    if (kb < 1024.0) return String.format(Locale.US, "%.1f KB", kb)
+    val mb = kb / 1024.0
+    if (mb < 1024.0) return String.format(Locale.US, "%.2f MB", mb)
+    return String.format(Locale.US, "%.2f GB", mb / 1024.0)
 }
 
 private fun entityTypeLabel(entityType: String): String = when (entityType) {
@@ -105,6 +123,7 @@ fun SyncTab(
     val settings by vm.settings.collectAsStateWithLifecycle()
     val syncConfig = settings.syncServerConfig
     val isSyncing by vm.isSyncing.collectAsStateWithLifecycle()
+    val realtimeConnected by vm.realtimeSyncConnected.collectAsStateWithLifecycle()
     val syncStatusMessage by vm.syncStatusMessage.collectAsStateWithLifecycle()
     val syncErrorMessage by vm.syncErrorMessage.collectAsStateWithLifecycle()
     val syncWarnings by vm.syncWarnings.collectAsStateWithLifecycle()
@@ -117,14 +136,30 @@ fun SyncTab(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var isTesting by remember { mutableStateOf(false) }
+    var isCleaningCache by remember { mutableStateOf(false) }
+    var showCleanConfirmDialog by remember { mutableStateOf(false) }
     var showToken by remember { mutableStateOf(false) }
     var showConflictDialog by remember { mutableStateOf(false) }
+
+    // 方案 2A：复用全端统一的 memoryModelId，在此页可直接选择服务端与全端共用的记忆整理模型
+    val memoryModel = rememberModelListState(
+        modelId = settings.memoryModelId,
+        providers = settings.providers,
+        type = ModelType.CHAT,
+    )
+    val fastModel = rememberModelListState(
+        modelId = settings.fastModelId,
+        providers = settings.providers,
+        type = ModelType.CHAT,
+    )
 
     fun updateConfig(block: (SyncServerConfig) -> SyncServerConfig) {
         vm.updateSettings {
             it.copy(syncServerConfig = block(it.syncServerConfig))
         }
     }
+
+    val isConfigured = syncConfig.serverUrl.trim().startsWith("http") && syncConfig.authToken.isNotBlank()
 
     Column(
         modifier = Modifier
@@ -137,15 +172,51 @@ fun SyncTab(
         CardGroup {
             formItem {
                 Column(modifier = Modifier.padding(vertical = 4.dp)) {
-                    Text(
-                        text = "⚡ 自建增量同步 (Sync V2)",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "⚡ 自建全自动多端同步",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        val badgeContainer = when {
+                            !isConfigured -> MaterialTheme.colorScheme.surfaceContainerHighest
+                            syncConfig.autoSyncEnabled && realtimeConnected -> MaterialTheme.colorScheme.primaryContainer
+                            syncConfig.autoSyncEnabled -> MaterialTheme.colorScheme.secondaryContainer
+                            else -> MaterialTheme.colorScheme.surfaceContainerHighest
+                        }
+                        val badgeTextColor = when {
+                            !isConfigured -> MaterialTheme.colorScheme.onSurfaceVariant
+                            syncConfig.autoSyncEnabled && realtimeConnected -> MaterialTheme.colorScheme.onPrimaryContainer
+                            syncConfig.autoSyncEnabled -> MaterialTheme.colorScheme.onSecondaryContainer
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                        val badgeLabel = when {
+                            !isConfigured -> "未配置"
+                            syncConfig.autoSyncEnabled && realtimeConnected -> "实时在线"
+                            syncConfig.autoSyncEnabled -> "自动同步"
+                            else -> "手动模式"
+                        }
+                        Surface(
+                            color = badgeContainer,
+                            shape = RoundedCornerShape(999.dp),
+                        ) {
+                            Text(
+                                text = badgeLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = badgeTextColor,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = stringResource(R.string.backup_page_sync_server_desc),
+                        text = "所有网络环境下自动推送本地修改与秒级拉取云端更新，离线并发修改由服务端自动三方合并，切后台自动断开长连接省电。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -153,7 +224,7 @@ fun SyncTab(
             }
         }
 
-        // 未解决并发冲突保护横幅（MD3 Expressive 醒目提示容器）
+        // 未解决并发冲突保护横幅（仅极少数兜底场景出现）
         if (unresolvedConflicts.isNotEmpty()) {
             CardGroup {
                 formItem {
@@ -177,14 +248,14 @@ fun SyncTab(
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Text(
-                                    text = "检测到 ${unresolvedConflicts.size} 项并发同步冲突",
+                                    text = "检测到 ${unresolvedConflicts.size} 项未自动合并冲突",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.onErrorContainer
                                 )
                             }
                             Text(
-                                text = "本地与云端曾同时修改同一记录，两端副本均已完整保留，未丢弃任何内容。",
+                                text = "本地与云端双副本均已完整保留，未丢弃任何内容。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onErrorContainer
                             )
@@ -200,21 +271,22 @@ fun SyncTab(
             }
         }
 
-        // 同步操作与修订状态卡片
-        CardGroup {
+        // 同步状态与自动开关
+        CardGroup(title = { Text("同步状态与自动策略") }) {
+            switchItem(
+                checked = syncConfig.autoSyncEnabled,
+                onCheckedChange = { enabled -> updateConfig { it.copy(autoSyncEnabled = enabled) } },
+                headlineContent = { Text("全自动多端实时同步") },
+                supportingContent = {
+                    Text("Wi-Fi 与移动网络下均自动触发：发完消息、改完记忆或设置后自动推送，前台秒级接收其他设备更新")
+                },
+            )
             formItem {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 4.dp)
                 ) {
-                    Text(
-                        text = "同步状态与操作",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-
                     val neverStr = stringResource(R.string.backup_page_sync_server_never)
                     val lastSyncStr = remember(syncConfig.lastSyncTime, neverStr) {
                         if (syncConfig.lastSyncTime > 0L) formatEpochMillis(syncConfig.lastSyncTime) else neverStr
@@ -233,12 +305,11 @@ fun SyncTab(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
-                    // 附件开关关闭或存在排队附件时的明确说明
                     if (!syncConfig.syncFiles || pendingFileCount > 0) {
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
                             text = if (!syncConfig.syncFiles) {
-                                "提示：当前已关闭附件文件传输，对话文字正常同步；缺失的图片/文档已记入队列 ($pendingFileCount)，开启后自动补拉。"
+                                "提示：当前已关闭附件文件传输，对话文字与记忆正常同步；缺失附件已记入队列 ($pendingFileCount)。"
                             } else {
                                 "提示：当前有 $pendingFileCount 个附件待下次同步自动重试传输。"
                             },
@@ -277,6 +348,7 @@ fun SyncTab(
                     }
 
                     syncErrorMessage?.let { message ->
+                        Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             message,
                             color = MaterialTheme.colorScheme.error,
@@ -284,6 +356,7 @@ fun SyncTab(
                         )
                     }
                     syncWarnings.forEach { message ->
+                        Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             message,
                             color = MaterialTheme.colorScheme.tertiary,
@@ -314,7 +387,7 @@ fun SyncTab(
                                     }
                                 }
                             },
-                            enabled = !isSyncing && !isTesting,
+                            enabled = !isSyncing && !isTesting && !isCleaningCache,
                             modifier = Modifier.weight(1f)
                         ) {
                             Icon(HugeIcons.Refresh01, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -328,8 +401,14 @@ fun SyncTab(
                                     isTesting = true
                                     try {
                                         val info = vm.testSyncServer()
+                                        val caps = buildList {
+                                            if (info.supports_auto_merge) add("自动合并")
+                                            if (info.supports_events_stream) add("实时推送")
+                                            if (info.supports_server_memory_consolidation) add("云端记忆")
+                                        }.joinToString(" · ")
+                                        val capSuffix = if (caps.isNotEmpty()) " [$caps]" else ""
                                         toaster.show(
-                                            "连接成功 (Sync V${info.protocol_version}, 云端修订 #${info.current_revision})",
+                                            "连接成功 (Sync V${info.protocol_version}, Rev #${info.current_revision})$capSuffix",
                                             type = ToastType.Success
                                         )
                                     } catch (e: Exception) {
@@ -343,7 +422,7 @@ fun SyncTab(
                                     }
                                 }
                             },
-                            enabled = !isSyncing && !isTesting
+                            enabled = !isSyncing && !isTesting && !isCleaningCache
                         ) {
                             if (isTesting) {
                                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
@@ -356,8 +435,110 @@ fun SyncTab(
             }
         }
 
-        // 服务器配置卡片
-        CardGroup {
+        // 云端记忆整理与统一模型选择（方案 2A）
+        CardGroup(title = { Text("云端记忆整理与冲突融合") }) {
+            switchItem(
+                checked = settings.serverMemoryConsolidation,
+                onCheckedChange = { enabled ->
+                    vm.updateSettings { latest -> latest.copy(serverMemoryConsolidation = enabled) }
+                },
+                headlineContent = { Text("由服务端统一自动整理记忆") },
+                supportingContent = {
+                    Text("开启自动同步时，新对话由服务端统一整理记忆并秒推回全端，手机/手表不再各自重复跑后台整理；仍随时支持在本机手动编辑或手动整理记忆")
+                },
+            )
+            formItem(
+                headlineContent = { Text("服务端记忆整理模型") },
+                supportingContent = {
+                    Text("与默认模型页同步统一，修改后自动生效于服务端与全部设备；未指定时跟随快速模型")
+                },
+                leadingContent = {
+                    CardGroupIcon(
+                        icon = HugeIcons.Brain02,
+                        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                    )
+                },
+            ) {
+                ModelField(
+                    model = memoryModel.currentModel,
+                    onClick = { memoryModel.open() },
+                    placeholder = stringResource(R.string.setting_model_page_memory_model_follow_fast),
+                    onClear = { vm.updateSettings { latest -> latest.copy(memoryModelId = null) } },
+                )
+            }
+            if (memoryModel.currentModel != null) {
+                item(
+                    headlineContent = { Text("记忆整理推理强度") },
+                    trailingContent = {
+                        ReasoningButton(
+                            reasoningLevel = settings.memoryModelReasoningLevel,
+                            onUpdateReasoningLevel = { level ->
+                                vm.updateSettings { latest -> latest.copy(memoryModelReasoningLevel = level) }
+                            },
+                        )
+                    },
+                )
+            }
+            item(
+                headlineContent = { Text("记忆硬冲突快速融合模型") },
+                supportingContent = {
+                    val fastName = fastModel.currentModel?.displayName ?: memoryModel.currentModel?.displayName
+                    Text(
+                        if (!fastName.isNullOrBlank()) {
+                            "当前使用：$fastName（不同段落零开销自动合并；同一行硬冲突时自动调用该模型融合，失败保留双副本）"
+                        } else {
+                            "尚未配置快速模型：请先在默认模型页指定快速模型或记忆模型，未配置时硬冲突将保留双副本"
+                        }
+                    )
+                },
+            )
+        }
+
+        // 本机附件同步策略与空间管理（仅作用于当前设备，不影响云端）
+        CardGroup(title = { Text("本机附件同步与存储空间") }) {
+            switchItem(
+                checked = syncConfig.syncFiles,
+                onCheckedChange = { enabled -> updateConfig { it.copy(syncFiles = enabled) } },
+                headlineContent = { Text(stringResource(R.string.backup_page_sync_server_sync_files)) },
+                supportingContent = {
+                    Text("基于 SHA-256 增量校验上传与原子下载附件，支持断网续传")
+                },
+            )
+            switchItem(
+                checked = syncConfig.onlySyncRecentAttachments7d,
+                onCheckedChange = { enabled -> vm.updateRecentAttachmentsOnly7d(enabled) },
+                enabled = syncConfig.syncFiles,
+                headlineContent = { Text("仅在本设备同步 7 天内附件") },
+                supportingContent = {
+                    Text("超过 7 天的云端旧附件即使本机没有也不自动下载，方便随时清理本机空间；不自动清理本机缓存，头像/字体/技能不受影响，云端保留完整备份")
+                },
+            )
+            item(
+                onClick = if (isConfigured && !isSyncing && !isCleaningCache) {
+                    { showCleanConfirmDialog = true }
+                } else null,
+                leadingContent = {
+                    CardGroupIcon(
+                        icon = HugeIcons.Clean,
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                },
+                headlineContent = { Text("手动清理 7 天前已备份的本地附件") },
+                supportingContent = {
+                    Text("仅删除本机超过 7 天且已确认云端存在完整备份的对话/生图大附件，绝不删除云端与未上传文件")
+                },
+                trailingContent = {
+                    if (isCleaningCache) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    }
+                },
+            )
+        }
+
+        // 服务器连接参数卡片
+        CardGroup(title = { Text("服务器连接参数") }) {
             formItem {
                 Column(
                     modifier = Modifier
@@ -365,12 +546,6 @@ fun SyncTab(
                         .padding(vertical = 4.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text(
-                        text = "服务器连接参数",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold
-                    )
-
                     OutlinedTextField(
                         value = syncConfig.serverUrl,
                         onValueChange = { updateConfig { cfg -> cfg.copy(serverUrl = it) } },
@@ -398,30 +573,76 @@ fun SyncTab(
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = stringResource(R.string.backup_page_sync_server_sync_files),
-                                style = MaterialTheme.typography.bodyMedium
-                            )
-                            Text(
-                                text = "基于 SHA-256 增量校验上传与原子下载缺失附件，支持断网续传",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
-                            checked = syncConfig.syncFiles,
-                            onCheckedChange = { updateConfig { cfg -> cfg.copy(syncFiles = it) } }
-                        )
-                    }
+                    OutlinedTextField(
+                        value = syncConfig.deviceName,
+                        onValueChange = { updateConfig { cfg -> cfg.copy(deviceName = it) } },
+                        label = { Text("本机设备名称（可选）") },
+                        placeholder = { Text("留空则自动使用设备型号") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             }
         }
+    }
+
+    // 统一记忆整理模型选择弹窗
+    ModelListSheet(state = memoryModel) { selected ->
+        vm.updateSettings { latest -> latest.copy(memoryModelId = selected.id) }
+    }
+
+    if (showCleanConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showCleanConfirmDialog = false },
+            title = { Text("清理 7 天前本地附件") },
+            text = {
+                Text(
+                    "将扫描本机超过 7 天的对话、图片与生图附件，并向服务端二次校验 SHA-256，仅删除已确认安全备份至云端的本地副本。\n\n" +
+                        "• 云端完整附件绝不受影响\n" +
+                        "• 未上传成功的新本地文件绝不删除\n" +
+                        "• 头像、自定义字体与技能包绝不删除"
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showCleanConfirmDialog = false
+                        scope.launch {
+                            isCleaningCache = true
+                            runCatching { vm.cleanOldUploadedAttachments(olderThanDays = 7) }
+                                .onSuccess { res ->
+                                    val msg = if (res.deletedFiles == 0) {
+                                        if (res.skippedUnverified > 0) {
+                                            "无可安全清理的旧附件（已保护 ${res.skippedUnverified} 个未备份文件）"
+                                        } else {
+                                            "本机没有超过 7 天且已备份的旧附件"
+                                        }
+                                    } else {
+                                        val skipHint = if (res.skippedUnverified > 0) {
+                                            "，已保护 ${res.skippedUnverified} 个未备份文件"
+                                        } else {
+                                            ""
+                                        }
+                                        "已清理 ${res.deletedFiles} 个旧附件，释放 ${formatBytesReadable(res.freedBytes)}$skipHint"
+                                    }
+                                    toaster.show(msg, type = ToastType.Success)
+                                }
+                                .onFailure { err ->
+                                    toaster.show(err.message ?: "清理失败", type = ToastType.Error)
+                                }
+                            isCleaningCache = false
+                        }
+                    }
+                ) {
+                    Text("确认清理")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCleanConfirmDialog = false }) {
+                    Text("取消")
+                }
+            }
+        )
     }
 
     if (showConflictDialog) {
@@ -443,7 +664,7 @@ fun SyncTab(
                 scope.launch {
                     runCatching { vm.applyConflictLocalCopy(item) }
                         .onSuccess {
-                            toaster.show("已恢复本地副本，点击立即同步可推送至云端", type = ToastType.Success)
+                            toaster.show("已恢复本地副本，系统将自动推送至云端", type = ToastType.Success)
                         }
                         .onFailure { err ->
                             toaster.show(err.message ?: "应用本地副本失败", type = ToastType.Error)

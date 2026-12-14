@@ -21,6 +21,8 @@ import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.sync.S3BackupItem
 import me.rerere.rikkahub.data.sync.S3Sync
+import me.rerere.rikkahub.data.sync.engine.AutoSyncCoordinator
+import me.rerere.rikkahub.data.sync.engine.LocalAttachmentCleanupResult
 import me.rerere.rikkahub.data.sync.engine.SyncV2InfoResponseDto
 import me.rerere.rikkahub.data.sync.importer.ChatboxImporter
 import me.rerere.rikkahub.data.sync.importer.CherryStudioProviderImporter
@@ -40,6 +42,7 @@ class BackupVM(
     private val conversationRepository: ConversationRepository,
     private val filesManager: FilesManager,
     private val incrementalSyncEngine: me.rerere.rikkahub.data.sync.engine.IncrementalSyncEngine,
+    private val autoSyncCoordinator: AutoSyncCoordinator,
     private val deepSeekMigrator: DeepSeekMigrator,
 ) : ViewModel() {
     val settings = settingsStore.settingsFlow.stateIn(
@@ -49,6 +52,7 @@ class BackupVM(
     )
 
     val isSyncing = incrementalSyncEngine.isSyncing
+    val realtimeSyncConnected = autoSyncCoordinator.realtimeConnected
     val syncStatusMessage = incrementalSyncEngine.syncStatusMessage
     val syncErrorMessage = incrementalSyncEngine.syncErrorMessage
     val syncWarnings = incrementalSyncEngine.syncWarnings
@@ -117,6 +121,25 @@ class BackupVM(
 
     suspend fun startIncrementalSync(): me.rerere.rikkahub.data.sync.engine.SyncSummary {
         return incrementalSyncEngine.awaitBackgroundSync(settings.value.syncServerConfig)
+    }
+
+    suspend fun cleanOldUploadedAttachments(olderThanDays: Int = 7): LocalAttachmentCleanupResult {
+        return incrementalSyncEngine.cleanOldUploadedAttachments(
+            config = settings.value.syncServerConfig,
+            olderThanDays = olderThanDays,
+        ).getOrThrow()
+    }
+
+    fun updateRecentAttachmentsOnly7d(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsStore.update {
+                it.copy(syncServerConfig = it.syncServerConfig.copy(onlySyncRecentAttachments7d = enabled))
+            }
+            if (!enabled) {
+                // 关闭 7 天限制时重置附件基线扫描，便于下次同步自动补拉此前跳过的旧附件
+                incrementalSyncEngine.resetAttachmentBaselineScan()
+            }
+        }
     }
 
     suspend fun forkConflictConversation(conflict: SyncConflictEntity): Conversation {

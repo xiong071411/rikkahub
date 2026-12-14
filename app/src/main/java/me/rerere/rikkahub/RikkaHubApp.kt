@@ -139,6 +139,7 @@ class RikkaHubApp : Application() {
         // Resume media generations interrupted by the last process death
         resumeMediaCreations()
         resumeMemoryConsolidation()
+        startAutoSync()
 
         // Increment launch count
         incrementLaunchCount()
@@ -169,6 +170,14 @@ class RikkaHubApp : Application() {
             }.onFailure {
                 Log.e(TAG, "resumeMemoryConsolidation failed", it)
             }
+        }
+    }
+
+    private fun startAutoSync() {
+        runCatching {
+            get<me.rerere.rikkahub.data.sync.engine.AutoSyncCoordinator>().start()
+        }.onFailure {
+            Log.e(TAG, "startAutoSync failed", it)
         }
     }
 

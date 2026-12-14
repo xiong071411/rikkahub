@@ -9,6 +9,7 @@ import kotlinx.coroutines.launch
 import me.rerere.rikkahub.data.ai.mcp.McpManager
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.data.sync.engine.AutoSyncCoordinator
 import me.rerere.rikkahub.data.sync.engine.IncrementalSyncEngine
 import me.rerere.rikkahub.data.sync.engine.SyncSummary
 
@@ -16,6 +17,7 @@ class SettingVM(
     private val settingsStore: SettingsStore,
     private val mcpManager: McpManager,
     private val incrementalSyncEngine: IncrementalSyncEngine,
+    private val autoSyncCoordinator: AutoSyncCoordinator,
 ) :
     ViewModel() {
     // 设置在应用启动时就读进了内存，初始值直接取当前值；
@@ -32,6 +34,7 @@ class SettingVM(
         .stateIn(viewModelScope, SharingStarted.Lazily, 0)
 
     val isSyncing: StateFlow<Boolean> = incrementalSyncEngine.isSyncing
+    val realtimeSyncConnected: StateFlow<Boolean> = autoSyncCoordinator.realtimeConnected
     val syncStatusMessage: StateFlow<String> = incrementalSyncEngine.syncStatusMessage
     val syncErrorMessage: StateFlow<String?> = incrementalSyncEngine.syncErrorMessage
 

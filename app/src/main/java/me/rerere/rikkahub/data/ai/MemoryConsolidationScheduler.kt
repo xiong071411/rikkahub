@@ -116,6 +116,8 @@ class MemoryConsolidationScheduler(
     private val keepAlive: MemoryDreamKeepAlive = MemoryDreamKeepAlive { AutoCloseable {} },
     // 应用是否有界面在前台
     private val isAppVisible: () -> Boolean = { true },
+    // 开启云端自动同步与服务端单点记忆整理时，跳过本地自动整理以消除多端记忆并发冲突（手动整理不受影响）
+    private val shouldDeferAutoConsolidation: () -> Boolean = { false },
     private val idleDelay: Duration = 2.minutes,
     private val maxPendingTurns: Int = 6,
 ) {
@@ -136,6 +138,7 @@ class MemoryConsolidationScheduler(
 
     /** 一轮对话结束：空闲一段时间后整理，攒够轮数就不再等 */
     fun onTurnFinished(conversation: Conversation) {
+        if (shouldDeferAutoConsolidation()) return
         // 应用不在前台时，聊天生成的前台服务一释放进程就可能被冻结，空闲计时走不完。
         // 所以趁它还在先把保活占住，一直占到这次整理结束
         val hold = if (isAppVisible()) null else keepAlive.acquire()
@@ -164,11 +167,13 @@ class MemoryConsolidationScheduler(
 
     /** 应用被切到后台：之后空闲计时不一定还能走完，有待整理的就现在开始 */
     fun onAppHidden() {
+        if (shouldDeferAutoConsolidation()) return
         synchronized(lock) { pending.filterValues { it.hasAutomatic() }.keys.toList() }.forEach(::launchRun)
     }
 
     /** 用户离开了对话，不会马上再有新消息，不用等到空闲 */
     fun onConversationLeft(conversationId: Uuid) {
+        if (shouldDeferAutoConsolidation()) return
         val memoryId = synchronized(lock) {
             pending.entries.firstOrNull { it.value[conversationId]?.automatic == true }?.key
         } ?: return
@@ -177,6 +182,7 @@ class MemoryConsolidationScheduler(
 
     /** 应用启动时补上进程被杀前没来得及整理的对话 */
     suspend fun resumePending() {
+        if (shouldDeferAutoConsolidation()) return
         // 每个记忆库各查各的：一起查再截断的话，对话少的记忆库会被对话多的挤掉
         worker.memoryIdsWithUpdates().forEach { memoryId ->
             if (mergePending(memoryId, worker.findPending(memoryId))) restartTimer(memoryId)
@@ -209,6 +215,7 @@ class MemoryConsolidationScheduler(
 
     private suspend fun runAutomatically(memoryId: String) {
         cancelTimer(memoryId)
+        if (shouldDeferAutoConsolidation()) return
         run(memoryId, manual = false)
     }
 

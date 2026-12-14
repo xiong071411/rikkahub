@@ -45,8 +45,11 @@ import me.rerere.rikkahub.data.db.entity.SyncMetaEntity
 import me.rerere.rikkahub.data.db.entity.SyncOutboxEntity
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
+import me.rerere.rikkahub.data.sync.engine.FileMetaItemDto
 import me.rerere.rikkahub.data.sync.engine.FilesCheckRequestDto
 import me.rerere.rikkahub.data.sync.engine.FilesCheckResponseDto
+import me.rerere.rikkahub.data.sync.engine.FilesMetaRequestDto
+import me.rerere.rikkahub.data.sync.engine.FilesMetaResponseDto
 import me.rerere.rikkahub.data.sync.engine.IncrementalSyncEngine
 import me.rerere.rikkahub.data.sync.engine.SyncConversationBridge
 import me.rerere.rikkahub.data.sync.engine.SyncV2ChangeItemDto
@@ -866,6 +869,85 @@ class SyncV2EngineTest {
         assertEquals(summary.currentRevision, awaitedCallback.currentRevision)
     }
 
+    @Test
+    fun `push receiving merged status applies server merged payload without creating conflict`() = runBlocking {
+        server.supportsAutoMerge = true
+        val conv = sampleConversation("初始标题", "基线消息")
+        conversationBridge.saveUserLocalEdit(conv)
+        engine.sync(defaultConfig).getOrThrow()
+
+        // 模拟远端并发修改了同一条会话
+        val remoteMerged = conv.copy(
+            title = "自动合并后的标题",
+            updateAt = Instant.ofEpochMilli(1700000099000L),
+        )
+        server.seedRemoteEntity("conversation", conv.id.toString(), "upsert", JsonInstant.encodeToString(remoteMerged))
+        server.autoMergeResultOverride = { _, _ -> JsonInstant.encodeToString(remoteMerged) }
+
+        // 本地离线也改了这条会话（基于旧 revision）
+        conversationBridge.saveUserLocalEdit(conv.copy(title = "本地离线标题"))
+
+        val summary = engine.sync(defaultConfig).getOrThrow()
+        assertEquals(0, summary.conflictsDetected)
+        assertEquals(1, summary.mergedCount)
+        assertTrue(syncV2Dao.getUnresolvedConflicts().isEmpty())
+        assertEquals("自动合并后的标题", conversationBridge.loadConversation(conv.id)?.title)
+    }
+
+    @Test
+    fun `onlySyncRecentAttachments7d skips remote files older than 7 days while keeping avatar and local cache`() = runBlocking {
+        server.supportsFileMeta = true
+        val now = System.currentTimeMillis()
+        val oldTime = now - 10L * 24L * 60L * 60L * 1000L
+        val recentTime = now - 2L * 24L * 60L * 60L * 1000L
+
+        // 预置一个本机已有的 10 天前附件，验证绝不会自动清理本机缓存
+        val existingOldLocal = File(filesDir, "upload/already_local_old.png").apply {
+            parentFile?.mkdirs()
+            writeBytes("keep-local".toByteArray())
+            setLastModified(oldTime)
+        }
+
+        // 云端准备 3 个本地缺失的文件：10 天前图片、2 天前图片、10 天前头像（受保护白名单）
+        server.files["upload/remote_old.png"] = "old-bytes".toByteArray()
+        server.fileUpdatedAt["upload/remote_old.png"] = oldTime
+        server.files["upload/remote_recent.png"] = "recent-bytes".toByteArray()
+        server.fileUpdatedAt["upload/remote_recent.png"] = recentTime
+        server.files["avatar/user_avatar.png"] = "avatar-bytes".toByteArray()
+        server.fileUpdatedAt["avatar/user_avatar.png"] = oldTime
+
+        val conv = Conversation(
+            id = Uuid.random(),
+            assistantId = TEST_ASSISTANT_ID,
+            title = "含附件对话",
+            messageNodes = listOf(
+                MessageNode(
+                    messages = listOf(
+                        UIMessage(
+                            role = MessageRole.USER,
+                            parts = listOf(
+                                UIMessagePart.Image("upload/remote_old.png"),
+                                UIMessagePart.Image("upload/remote_recent.png"),
+                                UIMessagePart.Image("avatar/user_avatar.png"),
+                            ),
+                        )
+                    )
+                )
+            ),
+            createAt = Instant.ofEpochMilli(oldTime),
+            updateAt = Instant.ofEpochMilli(recentTime),
+        )
+        server.seedRemoteEntity("conversation", conv.id.toString(), "upsert", JsonInstant.encodeToString(conv))
+
+        val summary = engine.sync(defaultConfig.copy(onlySyncRecentAttachments7d = true)).getOrThrow()
+        assertEquals(1, summary.skippedOldFiles)
+        assertFalse(File(filesDir, "upload/remote_old.png").exists())
+        assertTrue(File(filesDir, "upload/remote_recent.png").isFile)
+        assertTrue(File(filesDir, "avatar/user_avatar.png").isFile)
+        assertTrue(existingOldLocal.isFile)
+        assertTrue(syncV2Dao.getFileQueueByDirection("download").isEmpty())
+    }
+
     private fun sampleConversation(title: String, userText: String): Conversation = Conversation(
         id = Uuid.random(),
         assistantId = TEST_ASSISTANT_ID,
@@ -1269,7 +1351,11 @@ private class FakeSyncV2HttpServer(
     val serverConflicts = LinkedHashMap<String, Pair<String, String>>()
     val ackedConflictIds = LinkedHashSet<String>()
     val files = LinkedHashMap<String, ByteArray>()
+    val fileUpdatedAt = LinkedHashMap<String, Long>()
 
+    var supportsAutoMerge: Boolean = false
+    var supportsFileMeta: Boolean = false
+    var autoMergeResultOverride: ((String, String) -> String)? = null
     var forceUpgradeRequired426: Boolean = false
     var dropPushResponseAfterCommitOnce: Boolean = false
     var onAfterFirstPullPage: (() -> Unit)? = null
@@ -1322,6 +1408,8 @@ private class FakeSyncV2HttpServer(
                     current_revision = currentRevision,
                     server_time = System.currentTimeMillis(),
                     unresolved_conflicts = serverConflicts.size - ackedConflictIds.size,
+                    supports_auto_merge = supportsAutoMerge,
+                    supports_file_meta = supportsFileMeta,
                 )
                 jsonResponse(req, 200, JsonInstant.encodeToString(dto))
             }
@@ -1412,6 +1500,25 @@ private class FakeSyncV2HttpServer(
 
                     val expectedBase = existing?.revision ?: 0L
                     if (existing != null && m.base_revision != expectedBase) {
+                        val mergeHook = if (pushReq.auto_merge) autoMergeResultOverride else null
+                        if (mergeHook != null) {
+                            val mergedRaw = mergeHook(m.entity_type, m.entity_id)
+                            val stored = seedRemoteEntity(m.entity_type, m.entity_id, "upsert", mergedRaw)
+                            appliedMutations[m.mutation_id] = stored.revision
+                            results.add(
+                                SyncV2MutationResultDto(
+                                    mutation_id = m.mutation_id,
+                                    entity_type = m.entity_type,
+                                    entity_id = m.entity_id,
+                                    status = "merged",
+                                    revision = stored.revision,
+                                    server_operation = stored.operation,
+                                    server_payload = stored.payload,
+                                    server_hash = stored.contentHash,
+                                )
+                            )
+                            continue
+                        }
                         val cid = "conf-${Uuid.random()}"
                         serverConflicts[cid] = normPayload to existing.payload
                         results.add(
@@ -1470,6 +1577,23 @@ private class FakeSyncV2HttpServer(
                     bytes == null || bytes.size.toLong() != item.size
                 }.map { it.path }
                 jsonResponse(req, 200, JsonInstant.encodeToString(FilesCheckResponseDto(missing_paths = missing)))
+            }
+
+            path == "/api/sync/files/meta" -> {
+                val metaReq = JsonInstant.decodeFromString<FilesMetaRequestDto>(bodyText)
+                val map = metaReq.paths.associateWith { p ->
+                    val bytes = files[p]
+                    if (bytes == null) {
+                        FileMetaItemDto(exists = false)
+                    } else {
+                        FileMetaItemDto(
+                            exists = true,
+                            size = bytes.size.toLong(),
+                            updated_at = fileUpdatedAt[p] ?: System.currentTimeMillis(),
+                        )
+                    }
+                }
+                jsonResponse(req, 200, JsonInstant.encodeToString(FilesMetaResponseDto(files = map)))
             }
 
             path == "/api/sync/files/upload" -> {
