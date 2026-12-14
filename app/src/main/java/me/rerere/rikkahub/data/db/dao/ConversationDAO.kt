@@ -50,7 +50,7 @@ interface ConversationDAO {
     @Query(
         """
         SELECT id, assistant_id AS assistantId, title, is_pinned AS isPinned, create_at AS createAt,
-               update_at AS updateAt, folder_id AS folderId
+               update_at AS updateAt, folder_id AS folderId, preview
         FROM conversationentity
         WHERE assistant_id = :assistantId AND id != :currentId
           AND (:createdFrom IS NULL OR create_at >= :createdFrom)
