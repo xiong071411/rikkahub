@@ -94,6 +94,7 @@ import me.rerere.rikkahub.ui.components.ai.FilesPicker
 import me.rerere.rikkahub.ui.components.ai.SearchMode
 import me.rerere.rikkahub.ui.components.ai.completion.WorkspaceCompletionProvider
 import me.rerere.rikkahub.ui.components.ai.rememberChatAttachmentPickerActions
+import me.rerere.rikkahub.ui.components.ui.SyncStatusIndicator
 import me.rerere.rikkahub.ui.context.LocalNavController
 import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.ui.context.Navigator
@@ -786,6 +787,7 @@ private fun TopBar(
                 showBackground = showCapsuleBackground,
                 modifier = Modifier.padding(start = 4.dp, end = 8.dp),
             ) {
+                SyncStatusIndicator(syncConfig = settings.syncServerConfig)
                 IconButton(
                     onClick = {
                         onNewChat()

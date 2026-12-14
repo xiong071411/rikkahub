@@ -948,6 +948,29 @@ class SyncV2EngineTest {
         assertTrue(syncV2Dao.getFileQueueByDirection("download").isEmpty())
     }
 
+    @Test
+    fun `missing local attachment files never push file_asset or managed_file deletes to server`() = runBlocking {
+        val assetId = SyncCoverageStore.pathId("upload/cached_photo.png")
+        val assetPayload = """{"path":"upload/cached_photo.png","blobPath":"sync_blobs/${"a".repeat(64)}","sha256":"${"a".repeat(64)}","size":12}"""
+        val managedPayload = """{"folder":"upload","relativePath":"upload/cached_photo.png","displayName":"cached_photo.png","mimeType":"image/png","sizeBytes":12,"createdAt":1000,"updatedAt":1000}"""
+
+        server.seedRemoteEntity("file_asset", assetId, "upsert", assetPayload)
+        server.seedRemoteEntity("managed_file", assetId, "upsert", managedPayload)
+
+        engine.sync(defaultConfig).getOrThrow()
+        assertEquals("upsert", server.entities["file_asset" to assetId]?.operation)
+        assertEquals("upsert", server.entities["managed_file" to assetId]?.operation)
+
+        // 模拟用户在本机清掉了超过 7 天的附件缓存，本地快照不再包含该文件
+        extended.values.remove("file_asset" to assetId)
+        extended.values.remove("managed_file" to assetId)
+
+        engine.sync(defaultConfig).getOrThrow()
+        // 云端清单必须保持存活，绝不可被本机清缓存推成 delete
+        assertEquals("upsert", server.entities["file_asset" to assetId]?.operation)
+        assertEquals("upsert", server.entities["managed_file" to assetId]?.operation)
+    }
+
     private fun sampleConversation(title: String, userText: String): Conversation = Conversation(
         id = Uuid.random(),
         assistantId = TEST_ASSISTANT_ID,

@@ -1,7 +1,11 @@
 package me.rerere.rikkahub.data.sync.v2
 
 import androidx.room.withTransaction
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import me.rerere.rikkahub.data.db.AppDatabase
 import me.rerere.rikkahub.data.db.dao.SyncV2Dao
 import me.rerere.rikkahub.data.db.entity.SyncOutboxEntity
@@ -37,6 +41,13 @@ class SyncMutationRecorder(
     private val syncV2Dao: SyncV2Dao,
     private val filesDirProvider: () -> File? = { null },
 ) {
+    // 纯内存轻量变更事件流：替代常驻 Room observeOutboxCount 查询，彻底避免 32 位手表高频分配 32MB CursorWindow
+    private val _mutationsRecorded = MutableSharedFlow<Unit>(
+        extraBufferCapacity = 1,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    val mutationsRecorded: SharedFlow<Unit> = _mutationsRecorded.asSharedFlow()
+
     suspend fun <R> runInTransaction(block: suspend () -> R): R {
         return if (database != null) {
             database.withTransaction { block() }
@@ -78,7 +89,7 @@ class SyncMutationRecorder(
         if (isApplyingRemoteSync()) return
         val now = System.currentTimeMillis()
 
-        runInTransaction {
+        val recorded = runInTransaction {
             val existingOutbox = syncV2Dao.getOutboxEntry(entityType, entityId)
             val entityState = syncV2Dao.getEntityState(entityType, entityId)
 
@@ -88,7 +99,7 @@ class SyncMutationRecorder(
                 // 当“服务端已提交但响应在途中丢失”后重推时将无法命中服务端 mutation_id 幂等表，
                 // 反而因 baseRevision 落后被误判为与自己的提交冲突。
                 if (existingOutbox.operation == "upsert" && existingOutbox.contentHash == contentHash) {
-                    return@runInTransaction
+                    return@runInTransaction false
                 }
                 syncV2Dao.insertOrReplaceOutbox(
                     existingOutbox.copy(
@@ -99,12 +110,12 @@ class SyncMutationRecorder(
                         createdAt = now,
                     )
                 )
-                return@runInTransaction
+                return@runInTransaction true
             }
 
             // 如果与上次云端对齐基线完全一致（语义哈希未变且非删除态），无需产生无意义推送
             if (entityState != null && !entityState.deleted && entityState.lastSyncedHash == contentHash) {
-                return@runInTransaction
+                return@runInTransaction false
             }
 
             syncV2Dao.insertOrReplaceOutbox(
@@ -119,6 +130,10 @@ class SyncMutationRecorder(
                     createdAt = now,
                 )
             )
+            true
+        }
+        if (recorded) {
+            _mutationsRecorded.tryEmit(Unit)
         }
     }
 
@@ -130,7 +145,7 @@ class SyncMutationRecorder(
         val delHash = CanonicalSyncHash.computeSemanticHash(entityType, "")
         val now = System.currentTimeMillis()
 
-        runInTransaction {
+        val recorded = runInTransaction {
             val existingOutbox = syncV2Dao.getOutboxEntry(entityType, entityId)
             val entityState = syncV2Dao.getEntityState(entityType, entityId)
 
@@ -138,11 +153,11 @@ class SyncMutationRecorder(
                 // 本地离线新建、从未同步过云端的实体在离线期间即被删除 -> 直接抵消出队
                 if (entityState == null && existingOutbox.baseRevision == 0L && existingOutbox.operation == "upsert") {
                     syncV2Dao.deleteOutboxById(existingOutbox.id)
-                    return@runInTransaction
+                    return@runInTransaction false
                 }
                 // 已排队的删除再次被扫描到时保持原 mutationId 不变，保证断网重推幂等
                 if (existingOutbox.operation == "delete") {
-                    return@runInTransaction
+                    return@runInTransaction false
                 }
                 syncV2Dao.insertOrReplaceOutbox(
                     existingOutbox.copy(
@@ -153,11 +168,11 @@ class SyncMutationRecorder(
                         createdAt = now,
                     )
                 )
-                return@runInTransaction
+                return@runInTransaction true
             }
 
             if (entityState != null && entityState.deleted) {
-                return@runInTransaction
+                return@runInTransaction false
             }
 
             syncV2Dao.insertOrReplaceOutbox(
@@ -172,6 +187,10 @@ class SyncMutationRecorder(
                     createdAt = now,
                 )
             )
+            true
+        }
+        if (recorded) {
+            _mutationsRecorded.tryEmit(Unit)
         }
     }
 }

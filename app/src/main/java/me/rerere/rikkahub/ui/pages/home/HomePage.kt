@@ -57,6 +57,7 @@ import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.ui.components.ui.UIAvatar
+import me.rerere.rikkahub.ui.components.ui.SyncStatusIndicator
 import me.rerere.rikkahub.ui.context.LocalNavController
 import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.utils.navigateToChatPage
@@ -97,6 +98,7 @@ fun HomePage(vm: HomeVM = koinViewModel()) {
                 SectionHeader(
                     title = stringResource(tab.labelRes),
                     actions = {
+                        SyncStatusIndicator(syncConfig = settings.syncServerConfig)
                         // 新建、排序、删除助手都在原来的助手管理页
                         if (tab == HomeTab.Assistants) {
                             IconButton(onClick = { navController.navigate(Screen.Assistant) }) {

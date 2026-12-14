@@ -398,13 +398,14 @@ class FilesManager(
         }
 
         if (allDeletedFromDisk) {
-            repository.deleteByFolder(folder)
+            // 清理本机缓存目录只释放当前设备空间，绝不向云端推送删除清单
+            repository.deleteByFolder(folder, syncDelete = false)
             return@withContext true
         }
 
         repository.listByFolder(folder).first().forEach { entity ->
             if (!getFile(entity).exists()) {
-                repository.deleteById(entity.id)
+                repository.deleteById(entity.id, syncDelete = false)
             }
         }
         false
@@ -424,7 +425,8 @@ class FilesManager(
                 }.getOrDefault(false)
 
                 if (deletedFromDisk) {
-                    if (repository.deleteById(entity.id) == 0) {
+                    // 按时间清理本机旧附件仅释放本机空间，绝不推送云端删除
+                    if (repository.deleteById(entity.id, syncDelete = false) == 0) {
                         allDeleted = false
                     }
                 } else {

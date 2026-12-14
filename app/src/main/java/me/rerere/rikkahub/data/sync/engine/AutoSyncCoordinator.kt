@@ -31,7 +31,7 @@ import me.rerere.rikkahub.data.datastore.DEFAULT_ASSISTANT_ID
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.SyncServerConfig
-import me.rerere.rikkahub.data.db.dao.SyncV2Dao
+import me.rerere.rikkahub.data.sync.v2.SyncMutationRecorder
 import me.rerere.rikkahub.service.ChatService
 import me.rerere.rikkahub.utils.JsonInstant
 import okhttp3.OkHttpClient
@@ -45,6 +45,7 @@ import kotlin.coroutines.coroutineContext
 
 private const val TAG = "AutoSyncCoordinator"
 
+private const val COLD_START_SYNC_DELAY_MS = 3_500L
 private const val LOCAL_CHANGE_DEBOUNCE_MS = 1_800L
 private const val GENERATION_FINISH_DEBOUNCE_MS = 1_200L
 private const val SSE_SIGNAL_DEBOUNCE_MS = 350L
@@ -67,7 +68,7 @@ class AutoSyncCoordinator(
     private val context: Context,
     private val appScope: CoroutineScope,
     private val settingsStore: SettingsStore,
-    private val syncV2Dao: SyncV2Dao,
+    private val syncMutationRecorder: SyncMutationRecorder,
     private val incrementalSyncEngine: IncrementalSyncEngine,
     private val okHttpClient: OkHttpClient,
     private val lazyChatService: Lazy<ChatService>,
@@ -91,6 +92,9 @@ class AutoSyncCoordinator(
 
     @Volatile
     private var hasActiveGeneration: Boolean = false
+
+    @Volatile
+    private var hasLocalUnpushedMutation: Boolean = false
 
     @Volatile
     private var lastSyncFinishedAtMs: Long = 0L
@@ -130,8 +134,14 @@ class AutoSyncCoordinator(
             val lifecycle = ProcessLifecycleOwner.get().lifecycle
             isForeground = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
             if (isForeground && isAutoSyncActive()) {
-                ensureRealtimeStreamRunning()
-                scheduleSync("cold_start", debounceMs = 400L, resetFailures = true)
+                // 冷启动错峰延迟，避开首屏 Paging3 会话列表与启动数据库维护的并发 CursorWindow 高峰（保护 32 位手表）
+                appScope.launch(Dispatchers.IO) {
+                    delay(COLD_START_SYNC_DELAY_MS)
+                    if (isForeground && isAutoSyncActive()) {
+                        ensureRealtimeStreamRunning()
+                        scheduleSync("cold_start", debounceMs = 200L, resetFailures = true)
+                    }
+                }
             }
             lifecycle.addObserver(
                 LifecycleEventObserver { _, event ->
@@ -160,14 +170,9 @@ class AutoSyncCoordinator(
 
     private fun onAppBackground() {
         isForeground = false
-        // 切后台前如果还有待推变更且不在流式生成中，立刻收尾推送一次
-        if (isAutoSyncActive() && !hasActiveGeneration) {
-            appScope.launch(Dispatchers.IO) {
-                val pendingOutbox = runCatching { syncV2Dao.getAllOutboxOrdered().isNotEmpty() }.getOrDefault(false)
-                if (pendingOutbox) {
-                    scheduleSync("background_flush", debounceMs = 100L)
-                }
-            }
+        // 切后台前仅在内存标记存在未推变更且不在流式生成中时收尾推送，不再额外打开 SQLite Cursor
+        if (isAutoSyncActive() && !hasActiveGeneration && hasLocalUnpushedMutation) {
+            scheduleSync("background_flush", debounceMs = 150L)
         }
         // 3 秒宽限后断开前台 SSE，释放手表/手机待机功耗
         synchronized(jobLock) {
@@ -191,17 +196,9 @@ class AutoSyncCoordinator(
                         consecutiveFailures = 0
                         if (isForeground) {
                             ensureRealtimeStreamRunning()
-                            scheduleSync("network_available", debounceMs = 600L, resetFailures = true)
-                        } else {
-                            appScope.launch(Dispatchers.IO) {
-                                val hasPending = runCatching {
-                                    syncV2Dao.getAllOutboxOrdered().isNotEmpty() ||
-                                        syncV2Dao.getAllFileQueue().isNotEmpty()
-                                }.getOrDefault(false)
-                                if (hasPending) {
-                                    scheduleSync("network_flush", debounceMs = 800L, resetFailures = true)
-                                }
-                            }
+                            scheduleSync("network_available", debounceMs = 800L, resetFailures = true)
+                        } else if (hasLocalUnpushedMutation) {
+                            scheduleSync("network_flush", debounceMs = 1_000L, resetFailures = true)
                         }
                     }
 
@@ -247,13 +244,14 @@ class AutoSyncCoordinator(
 
     private fun observeOutboxChanges() {
         appScope.launch(Dispatchers.IO) {
-            syncV2Dao.observeOutboxCount()
-                .distinctUntilChanged()
-                .collect { count ->
-                    if (count > 0 && isAutoSyncActive() && !hasActiveGeneration) {
-                        scheduleSync("outbox_changed", debounceMs = LOCAL_CHANGE_DEBOUNCE_MS, resetFailures = true)
-                    }
+            // 监听纯内存变更通知流：零 Room 表查询、零 CursorWindow 分配，彻底规避 32 位手表内存峰值
+            syncMutationRecorder.mutationsRecorded.collect {
+                if (incrementalSyncEngine.isSyncing.value) return@collect
+                hasLocalUnpushedMutation = true
+                if (isAutoSyncActive() && !hasActiveGeneration) {
+                    scheduleSync("outbox_changed", debounceMs = LOCAL_CHANGE_DEBOUNCE_MS, resetFailures = true)
                 }
+            }
         }
     }
 
@@ -290,6 +288,7 @@ class AutoSyncCoordinator(
                     // 跳过同步引擎回写远端设置导致的变更，杜绝自触发回环
                     if (incrementalSyncEngine.isSyncing.value) return@collect
                     if (System.currentTimeMillis() - lastSyncFinishedAtMs < SETTINGS_SYNC_COOLDOWN_MS) return@collect
+                    hasLocalUnpushedMutation = true
                     if (isAutoSyncActive()) {
                         scheduleSync("settings_changed", debounceMs = LOCAL_CHANGE_DEBOUNCE_MS, resetFailures = true)
                     }
@@ -344,6 +343,7 @@ class AutoSyncCoordinator(
                 val result = incrementalSyncEngine.startBackgroundSync(config).await()
                 result.onSuccess {
                     consecutiveFailures = 0
+                    hasLocalUnpushedMutation = false
                     lastSyncFinishedAtMs = System.currentTimeMillis()
                     if (isForeground && !sseBlockedByAuthOr404) {
                         ensureRealtimeStreamRunning()

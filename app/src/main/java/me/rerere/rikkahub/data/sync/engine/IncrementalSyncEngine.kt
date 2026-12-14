@@ -2171,7 +2171,10 @@ class IncrementalSyncEngine(
                 allLiveKeys.addAll(filesAndPrefs.keys)
 
                 for ((key, state) in statesByKey) {
+                    // 本地清理缓存、手动删磁盘附件或开启“仅保留7天内附件”导致的本地文件缺失，
+                    // 绝不可自动推断为云端 file_asset / managed_file 删除，保护云端与其他设备清单
                     if (!state.deleted && key.first in checkedTypes && key !in allLiveKeys &&
+                        key.first !in setOf("file_asset", "managed_file") &&
                         !(key.first == "conversation" && key.second in replayingConversationIds) &&
                         !isUnavailable(key.first, key.second)) {
                         syncMutationRecorder.recordDelete(key.first, key.second)
@@ -2226,8 +2229,10 @@ class IncrementalSyncEngine(
         }
 
         // 2. 已在基线中存在但本地当前已删除的项（例如删除了某个自定义助手或提供商）
+        // 排除 file_asset / managed_file：清理本机磁盘附件或按 7 天窗口跳过下载绝不向云端传播删除
         for ((key, state) in statesByKey) {
             if (!state.deleted && key.first in checkedTypes && key !in snapshotMap &&
+                key.first !in setOf("file_asset", "managed_file") &&
                 !(key.first == "conversation" && key.second in replayingConversationIds) &&
                 !isUnavailable(key.first, key.second)) {
                 syncMutationRecorder.recordDelete(key.first, key.second)

@@ -53,8 +53,8 @@ class FilesRepository(
         recorder?.recordDelete("file_asset", key)
     }
 
-    suspend fun deleteById(id: Long): Int = mutate {
-        dao.getById(id)?.let { recordDelete(it) }
+    suspend fun deleteById(id: Long, syncDelete: Boolean = true): Int = mutate {
+        if (syncDelete) dao.getById(id)?.let { recordDelete(it) }
         dao.deleteById(id)
     }
 
@@ -63,8 +63,8 @@ class FilesRepository(
         dao.deleteByPath(relativePath)
     }
 
-    suspend fun deleteByFolder(folder: String): Int = mutate {
-        dao.listByFolder(folder).first().forEach { recordDelete(it) }
+    suspend fun deleteByFolder(folder: String, syncDelete: Boolean = true): Int = mutate {
+        if (syncDelete) dao.listByFolder(folder).first().forEach { recordDelete(it) }
         dao.deleteByFolder(folder)
     }
 }

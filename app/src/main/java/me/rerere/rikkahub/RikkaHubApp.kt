@@ -98,8 +98,8 @@ class RikkaHubApp : Application() {
         }
         this.createNotificationChannel()
 
-        // set cursor window size to 32MB
-        DatabaseUtil.setCursorWindowSize(32 * 1024 * 1024)
+        // 按进程位数自适应设置 CursorWindow（64 位 32MB，32 位手表 4MB 防并发 OOM）
+        DatabaseUtil.configureCursorWindowForProcess()
 
         // 设置可用后再启动普通业务，出错时给安全模式留出可用资源。
         get<AppScope>().launch {
@@ -118,15 +118,6 @@ class RikkaHubApp : Application() {
         // cleanup workspace temp dirs (proot + rootfs /tmp)
         cleanupWorkspaceTempDirs()
 
-        // check workspace integrity (mark workspaces with missing files as broken after backup restore)
-        checkWorkspaceIntegrity()
-
-        // sync upload files to DB
-        syncManagedFiles()
-
-        // 清理回不去的新会话留下的输入草稿
-        pruneChatDrafts()
-
         // Extract builtin skills from assets after install/update
         extractBuiltinSkills()
 
@@ -136,10 +127,12 @@ class RikkaHubApp : Application() {
         // Start WebServer if enabled in settings
         startWebServerIfEnabled()
 
-        // Resume media generations interrupted by the last process death
-        resumeMediaCreations()
-        resumeMemoryConsolidation()
+        // 注册记忆整理生命周期监听与全自动同步（均已做错峰延迟，避免首帧争抢数据库）
+        registerMemoryConsolidationLifecycle()
         startAutoSync()
+
+        // 数据库相关的启动维护任务串行错峰执行，防止 32 位手表冷启动首屏 Paging 与多个后台 DB 任务并发分配 CursorWindow OOM
+        runSequentialDatabaseStartupTasks()
 
         // Increment launch count
         incrementLaunchCount()
@@ -147,30 +140,31 @@ class RikkaHubApp : Application() {
         // Composer.setDiagnosticStackTraceMode(ComposeStackTraceMode.Auto)
     }
 
-    private fun resumeMediaCreations() {
+    private fun runSequentialDatabaseStartupTasks() {
         get<AppScope>().launch(Dispatchers.IO) {
+            kotlinx.coroutines.delay(1_000L)
+            runCatching { get<WorkspaceRepository>().checkIntegrity() }
+                .onFailure { Log.e(TAG, "checkWorkspaceIntegrity failed", it) }
+            runCatching { get<FilesManager>().syncFolder() }
+                .onFailure { Log.e(TAG, "syncManagedFiles failed", it) }
             runCatching {
-                get<MediaCreationService>().resumePending()
-            }.onFailure {
-                Log.e(TAG, "resumeMediaCreations failed", it)
-            }
+                val conversationRepo = get<ConversationRepository>()
+                get<ChatDraftStore>().pruneUnsaved { conversationRepo.existsConversationById(it) }
+            }.onFailure { Log.e(TAG, "pruneChatDrafts failed", it) }
+            runCatching { get<MediaCreationService>().resumePending() }
+                .onFailure { Log.e(TAG, "resumeMediaCreations failed", it) }
+            runCatching { get<MemoryConsolidationScheduler>().resumePending() }
+                .onFailure { Log.e(TAG, "resumeMemoryConsolidation failed", it) }
         }
     }
 
-    private fun resumeMemoryConsolidation() {
+    private fun registerMemoryConsolidationLifecycle() {
         // 应用被切走后进程随时可能被冻结，等不到空闲计时结束，这时直接开始整理
         ProcessLifecycleOwner.get().lifecycle.addObserver(
             LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_STOP) get<MemoryConsolidationScheduler>().onAppHidden()
             }
         )
-        get<AppScope>().launch(Dispatchers.IO) {
-            runCatching {
-                get<MemoryConsolidationScheduler>().resumePending()
-            }.onFailure {
-                Log.e(TAG, "resumeMemoryConsolidation failed", it)
-            }
-        }
     }
 
     private fun startAutoSync() {
@@ -202,16 +196,6 @@ class RikkaHubApp : Application() {
         }
     }
 
-    private fun checkWorkspaceIntegrity() {
-        get<AppScope>().launch(Dispatchers.IO) {
-            runCatching {
-                get<WorkspaceRepository>().checkIntegrity()
-            }.onFailure {
-                Log.e(TAG, "checkWorkspaceIntegrity failed", it)
-            }
-        }
-    }
-
     private fun deleteTempFiles() {
         get<AppScope>().launch(Dispatchers.IO) {
             val dir = appTempFolder
@@ -232,17 +216,6 @@ class RikkaHubApp : Application() {
         }
     }
 
-    private fun pruneChatDrafts() {
-        get<AppScope>().launch(Dispatchers.IO) {
-            runCatching {
-                val conversationRepo = get<ConversationRepository>()
-                get<ChatDraftStore>().pruneUnsaved { conversationRepo.existsConversationById(it) }
-            }.onFailure {
-                Log.e(TAG, "pruneChatDrafts failed", it)
-            }
-        }
-    }
-
     private fun extractBuiltinSkills() {
         get<AppScope>().launch(Dispatchers.IO) {
             get<SkillManager>().ensureBuiltinSkillsExtracted()
@@ -252,16 +225,6 @@ class RikkaHubApp : Application() {
     private fun updateModelsDev() {
         get<AppScope>().launch {
             get<ModelsDevUpdater>().start()
-        }
-    }
-
-    private fun syncManagedFiles() {
-        get<AppScope>().launch(Dispatchers.IO) {
-            runCatching {
-                get<FilesManager>().syncFolder()
-            }.onFailure {
-                Log.e(TAG, "syncManagedFiles failed", it)
-            }
         }
     }
 
