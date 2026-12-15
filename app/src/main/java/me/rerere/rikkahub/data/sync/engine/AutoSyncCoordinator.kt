@@ -12,6 +12,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -35,6 +36,7 @@ import me.rerere.rikkahub.data.datastore.SyncServerConfig
 import me.rerere.rikkahub.data.sync.v2.SyncMutationRecorder
 import me.rerere.rikkahub.service.ChatService
 import me.rerere.rikkahub.utils.JsonInstant
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.BufferedReader
@@ -42,7 +44,6 @@ import java.io.InputStreamReader
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.coroutines.coroutineContext
 
 private const val TAG = "AutoSyncCoordinator"
 
@@ -50,6 +51,7 @@ private const val COLD_START_SYNC_DELAY_MS = 3_500L
 private const val LOCAL_CHANGE_DEBOUNCE_MS = 1_800L
 private const val GENERATION_FINISH_DEBOUNCE_MS = 1_200L
 private const val SSE_SIGNAL_DEBOUNCE_MS = 350L
+private const val FOLLOWUP_SYNC_DEBOUNCE_MS = 400L
 private const val BACKGROUND_SSE_GRACE_MS = 3_000L
 private const val SETTINGS_SYNC_COOLDOWN_MS = 1_500L
 private const val MAX_CONSECUTIVE_AUTO_FAILURES = 4
@@ -57,24 +59,64 @@ private const val MAX_CONSECUTIVE_AUTO_FAILURES = 4
 /**
  * Sync V2 全自动实时多端同步协调器（事件驱动 + 前台轻 SSE + 后台断连省电）：
  *
- * 状态流转与功耗设计：
+ * 状态流转与并发不变量：
  * 1. 所有网络环境（Wi-Fi / 移动数据）均自动工作，但严禁后台高频轮询与无意义 WakeLock，兼顾手机实时性与手表续航。
  * 2. 前台活跃时挂载 `/api/sync/v2/events` 极简 SSE 通道，任一其他设备写入后秒级唤醒增量拉取；
- *    切到后台 3 秒后自动断开 SSE（若仍有未推完的 outbox，先收尾推送一次再休眠）。
- * 3. 本地数据写入（对话、记忆、收藏、文件夹、生图、设置）通过观察 `sync_outbox` 与共享设置快照，
- *    流式生成中不打断，生成结束或编辑完成后防抖 1.2s~1.8s 自动推送。
- * 4. 网络切换或断网重连时重置退避，自动补齐离线变更并重建前台实时通道。
+ *    切到后台 3 秒后主动取消底层 OkHttp `Call` 毫秒级打断阻塞读取并断开 SSE，同时以单调 `sessionId` 隔离旧连接退出，
+ *    防止快速切前后台时旧连接误覆盖新连接的在线状态。
+ * 3. 单飞防抖 + 同步期脏标记（`localMutationEpoch` / `dirtyDuringSync` / `latestObservedRemoteRevision`）：
+ *    正在同步期间产生的本地新修改或新远端修订号绝不会被丢弃，本轮同步结束后自动补跑一轮直至两端完全对齐。
+ * 4. 网络切换或断网重连时立即打断僵尸套接字并重置退避，自动补齐离线变更并重建前台实时通道。
  */
-class AutoSyncCoordinator(
-    private val context: Context,
+class AutoSyncCoordinator internal constructor(
+    private val context: Context?,
     private val appScope: CoroutineScope,
-    private val settingsStore: SettingsStore,
-    private val syncMutationRecorder: SyncMutationRecorder,
-    private val incrementalSyncEngine: IncrementalSyncEngine,
+    private val settingsFlow: StateFlow<Settings>,
+    private val awaitSettingsLoaded: suspend () -> Unit,
+    private val mutationsRecorded: Flow<Unit>,
+    private val syncRunner: suspend (SyncServerConfig) -> Result<SyncSummary>,
+    private val isSyncRunningProvider: () -> Boolean,
+    private val deviceIdProvider: suspend (SyncServerConfig) -> String,
+    private val cursorProvider: suspend () -> Long,
+    private val activeGenerationFlowProvider: () -> Flow<Boolean>,
     private val okHttpClient: OkHttpClient,
-    private val lazyChatService: Lazy<ChatService>,
     private val json: Json = JsonInstant,
+    private val localChangeDebounceMs: Long = LOCAL_CHANGE_DEBOUNCE_MS,
+    private val generationFinishDebounceMs: Long = GENERATION_FINISH_DEBOUNCE_MS,
+    private val sseSignalDebounceMs: Long = SSE_SIGNAL_DEBOUNCE_MS,
+    private val followUpSyncDebounceMs: Long = FOLLOWUP_SYNC_DEBOUNCE_MS,
+    private val backgroundSseGraceMs: Long = BACKGROUND_SSE_GRACE_MS,
+    private val settingsSyncCooldownMs: Long = SETTINGS_SYNC_COOLDOWN_MS,
+    private val retryBackoffMs: List<Long> = listOf(5_000L, 15_000L, 45_000L),
+    private val sseReconnectBackoffMs: List<Long> = listOf(3_000L, 8_000L, 20_000L, 45_000L),
 ) {
+    constructor(
+        context: Context,
+        appScope: CoroutineScope,
+        settingsStore: SettingsStore,
+        syncMutationRecorder: SyncMutationRecorder,
+        incrementalSyncEngine: IncrementalSyncEngine,
+        okHttpClient: OkHttpClient,
+        lazyChatService: Lazy<ChatService>,
+        json: Json = JsonInstant,
+    ) : this(
+        context = context,
+        appScope = appScope,
+        settingsFlow = settingsStore.settingsFlow,
+        awaitSettingsLoaded = { settingsStore.awaitLoaded() },
+        mutationsRecorded = syncMutationRecorder.mutationsRecorded,
+        syncRunner = { cfg -> incrementalSyncEngine.startBackgroundSync(cfg).await() },
+        isSyncRunningProvider = { incrementalSyncEngine.isSyncing.value },
+        deviceIdProvider = { cfg -> incrementalSyncEngine.getClientDeviceId(cfg) },
+        cursorProvider = { incrementalSyncEngine.getCurrentCursor() },
+        activeGenerationFlowProvider = {
+            lazyChatService.value.getConversationJobs()
+                .map { jobs -> jobs.values.any { it != null && it.isActive } }
+        },
+        okHttpClient = okHttpClient,
+        json = json,
+    )
+
     private val started = AtomicBoolean(false)
     private val sseClient: OkHttpClient by lazy {
         okHttpClient.newBuilder()
@@ -87,6 +129,10 @@ class AutoSyncCoordinator(
 
     private val _realtimeConnected = MutableStateFlow(false)
     val realtimeConnected: StateFlow<Boolean> = _realtimeConnected.asStateFlow()
+
+    // 纯内存待推送状态流：供顶栏状态指示器零 SQLite 订阅，精准区分“已对齐”与“待上传”
+    private val _hasPendingLocalChanges = MutableStateFlow(false)
+    val hasPendingLocalChanges: StateFlow<Boolean> = _hasPendingLocalChanges.asStateFlow()
 
     @Volatile
     private var isForeground: Boolean = false
@@ -107,8 +153,19 @@ class AutoSyncCoordinator(
     private var sseBlockedByAuthOr404: Boolean = false
 
     private val jobLock = Any()
-    private var scheduledSyncJob: Job? = null
+    private var pendingDebounceJob: Job? = null
+    private var runningSyncJob: Job? = null
+    private var isSyncLoopExecuting: Boolean = false
+    private var dirtyDuringSync: Boolean = false
+    private var pendingFollowUpRequested: Boolean = false
+    private var pendingFollowUpReason: String? = null
+    private var localMutationEpoch: Long = 0L
+    private var latestObservedRemoteRevision: Long = 0L
+
     private var sseJob: Job? = null
+    private var activeSseCall: Call? = null
+    private var sseSessionCounter: Long = 0L
+    private var activeSseSessionId: Long = 0L
     private var backgroundDisconnectJob: Job? = null
 
     fun start() {
@@ -122,13 +179,19 @@ class AutoSyncCoordinator(
         observeSharedSettingsChanges()
     }
 
+    internal fun startObserversForTest() {
+        if (!started.compareAndSet(false, true)) return
+        observeSyncConfig()
+        observeOutboxChanges()
+        observeGenerationState()
+        observeSharedSettingsChanges()
+    }
+
     private fun isAutoSyncActive(config: SyncServerConfig = currentConfig()): Boolean =
-        config.autoSyncEnabled &&
-            config.serverUrl.trim().startsWith("http") &&
-            config.authToken.isNotBlank()
+        config.autoSyncEnabled && config.isSyncEndpointConfigured
 
     private fun currentConfig(): SyncServerConfig =
-        settingsStore.settingsFlow.value.syncServerConfig
+        settingsFlow.value.syncServerConfig
 
     private fun registerLifecycleObserver() {
         appScope.launch(Dispatchers.Main.immediate) {
@@ -156,7 +219,7 @@ class AutoSyncCoordinator(
         }
     }
 
-    private fun onAppForeground() {
+    internal fun onAppForeground() {
         isForeground = true
         synchronized(jobLock) {
             backgroundDisconnectJob?.cancel()
@@ -169,17 +232,19 @@ class AutoSyncCoordinator(
         }
     }
 
-    private fun onAppBackground() {
+    internal fun onAppBackground() {
         isForeground = false
         // 切后台前仅在内存标记存在未推变更且不在流式生成中时收尾推送，不再额外打开 SQLite Cursor
         if (isAutoSyncActive() && !hasActiveGeneration && hasLocalUnpushedMutation) {
             scheduleSync("background_flush", debounceMs = 150L)
         }
-        // 3 秒宽限后断开前台 SSE，释放手表/手机待机功耗
+        // 宽限期后断开前台 SSE，释放手表/手机待机功耗
         synchronized(jobLock) {
             backgroundDisconnectJob?.cancel()
             backgroundDisconnectJob = appScope.launch(Dispatchers.IO) {
-                delay(BACKGROUND_SSE_GRACE_MS)
+                if (backgroundSseGraceMs > 0L) {
+                    delay(backgroundSseGraceMs)
+                }
                 if (!isForeground) {
                     stopRealtimeStream()
                 }
@@ -187,35 +252,49 @@ class AutoSyncCoordinator(
         }
     }
 
+    internal fun onNetworkAvailable() {
+        if (!isAutoSyncActive()) return
+        consecutiveFailures = 0
+        if (isForeground) {
+            ensureRealtimeStreamRunning()
+            scheduleSync("network_available", debounceMs = 800L, resetFailures = true)
+        } else if (hasLocalUnpushedMutation) {
+            scheduleSync("network_flush", debounceMs = 1_000L, resetFailures = true)
+        }
+    }
+
+    internal fun onNetworkLost() {
+        // 断网瞬间在锁内更新状态并主动中断阻塞中的长连接，避免无超时的读套接字长时间假活
+        val callToCancel = synchronized(jobLock) {
+            _realtimeConnected.value = false
+            activeSseCall
+        }
+        runCatching { callToCancel?.cancel() }
+    }
+
     private fun registerNetworkCallback() {
+        val ctx = context ?: return
         runCatching {
-            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
             cm.registerDefaultNetworkCallback(
                 object : ConnectivityManager.NetworkCallback() {
                     override fun onAvailable(network: Network) {
-                        if (!isAutoSyncActive()) return
-                        consecutiveFailures = 0
-                        if (isForeground) {
-                            ensureRealtimeStreamRunning()
-                            scheduleSync("network_available", debounceMs = 800L, resetFailures = true)
-                        } else if (hasLocalUnpushedMutation) {
-                            scheduleSync("network_flush", debounceMs = 1_000L, resetFailures = true)
-                        }
+                        onNetworkAvailable()
                     }
 
                     override fun onLost(network: Network) {
-                        _realtimeConnected.value = false
+                        onNetworkLost()
                     }
                 }
             )
         }.onFailure { err ->
-            Log.w(TAG, "registerDefaultNetworkCallback skipped: ${err.message}")
+            logWarn("registerDefaultNetworkCallback skipped: ${err.message}")
         }
     }
 
     private fun observeSyncConfig() {
         appScope.launch(Dispatchers.IO) {
-            settingsStore.settingsFlow
+            settingsFlow
                 .filter { !it.init }
                 .map {
                     val c = it.syncServerConfig
@@ -245,12 +324,21 @@ class AutoSyncCoordinator(
 
     private fun observeOutboxChanges() {
         appScope.launch(Dispatchers.IO) {
-            // 监听纯内存变更通知流：零 Room 表查询、零 CursorWindow 分配，彻底规避 32 位手表内存峰值
-            syncMutationRecorder.mutationsRecorded.collect {
-                if (incrementalSyncEngine.isSyncing.value) return@collect
-                hasLocalUnpushedMutation = true
-                if (isAutoSyncActive() && !hasActiveGeneration) {
-                    scheduleSync("outbox_changed", debounceMs = LOCAL_CHANGE_DEBOUNCE_MS, resetFailures = true)
+            // 监听纯内存变更通知流：零 Room 表查询、零 CursorWindow 分配，彻底规避 32 位手表内存峰值；
+            // 若同步正在进行，则记录 dirtyDuringSync 并在本轮结束后自动补推，绝不漏掉并发修改。
+            mutationsRecorded.collect {
+                val loopRunning = synchronized(jobLock) {
+                    localMutationEpoch++
+                    hasLocalUnpushedMutation = true
+                    _hasPendingLocalChanges.value = true
+                    val running = isSyncLoopExecuting || isSyncRunningProvider()
+                    if (running) {
+                        dirtyDuringSync = true
+                    }
+                    isSyncLoopExecuting
+                }
+                if (!loopRunning && isAutoSyncActive() && !hasActiveGeneration) {
+                    scheduleSync("outbox_changed", debounceMs = localChangeDebounceMs, resetFailures = true)
                 }
             }
         }
@@ -259,16 +347,15 @@ class AutoSyncCoordinator(
     private fun observeGenerationState() {
         appScope.launch(Dispatchers.IO) {
             // 等待 Settings 加载完成后再安全解析 ChatService，避免冷启动顺序竞争
-            settingsStore.awaitLoaded()
-            lazyChatService.value.getConversationJobs()
-                .map { jobs -> jobs.values.any { it != null && it.isActive } }
+            awaitSettingsLoaded()
+            activeGenerationFlowProvider()
                 .distinctUntilChanged()
                 .collect { active ->
                     val wasActive = hasActiveGeneration
                     hasActiveGeneration = active
                     if (wasActive && !active && isAutoSyncActive()) {
                         // AI 回复刚生成结束，立刻自动把最新对话推到云端并触发云端整理记忆
-                        scheduleSync("generation_finished", debounceMs = GENERATION_FINISH_DEBOUNCE_MS, resetFailures = true)
+                        scheduleSync("generation_finished", debounceMs = generationFinishDebounceMs, resetFailures = true)
                     }
                 }
         }
@@ -277,7 +364,7 @@ class AutoSyncCoordinator(
     private fun observeSharedSettingsChanges() {
         appScope.launch(Dispatchers.IO) {
             var initialized = false
-            settingsStore.settingsFlow
+            settingsFlow
                 .filter { !it.init }
                 .map(::sharedSettingsSignature)
                 .distinctUntilChanged()
@@ -287,11 +374,19 @@ class AutoSyncCoordinator(
                         return@collect
                     }
                     // 跳过同步引擎回写远端设置导致的变更，杜绝自触发回环
-                    if (incrementalSyncEngine.isSyncing.value) return@collect
-                    if (System.currentTimeMillis() - lastSyncFinishedAtMs < SETTINGS_SYNC_COOLDOWN_MS) return@collect
-                    hasLocalUnpushedMutation = true
-                    if (isAutoSyncActive()) {
-                        scheduleSync("settings_changed", debounceMs = LOCAL_CHANGE_DEBOUNCE_MS, resetFailures = true)
+                    if (isSyncRunningProvider()) return@collect
+                    if (System.currentTimeMillis() - lastSyncFinishedAtMs < settingsSyncCooldownMs) return@collect
+                    val loopRunning = synchronized(jobLock) {
+                        localMutationEpoch++
+                        hasLocalUnpushedMutation = true
+                        _hasPendingLocalChanges.value = true
+                        if (isSyncLoopExecuting) {
+                            dirtyDuringSync = true
+                        }
+                        isSyncLoopExecuting
+                    }
+                    if (!loopRunning && isAutoSyncActive()) {
+                        scheduleSync("settings_changed", debounceMs = localChangeDebounceMs, resetFailures = true)
                     }
                 }
         }
@@ -323,7 +418,7 @@ class AutoSyncCoordinator(
 
     fun scheduleSync(
         reason: String,
-        debounceMs: Long = LOCAL_CHANGE_DEBOUNCE_MS,
+        debounceMs: Long = localChangeDebounceMs,
         resetFailures: Boolean = false,
     ) {
         if (!isAutoSyncActive()) return
@@ -333,35 +428,108 @@ class AutoSyncCoordinator(
         if (consecutiveFailures >= MAX_CONSECUTIVE_AUTO_FAILURES) return
 
         synchronized(jobLock) {
-            scheduledSyncJob?.cancel()
-            scheduledSyncJob = appScope.launch(Dispatchers.IO) {
+            // 若当前已有协调器同步在执行中，不取消正在等待网络返回的协程，而是记下待补跑标记等本轮结束后无缝续跑
+            if (isSyncLoopExecuting) {
+                pendingFollowUpRequested = true
+                if (pendingFollowUpReason == null || reason == "sse_revision" || reason == "sse_hello") {
+                    pendingFollowUpReason = reason
+                }
+                return
+            }
+            pendingDebounceJob?.cancel()
+            pendingDebounceJob = appScope.launch(Dispatchers.IO) {
                 if (debounceMs > 0L) delay(debounceMs)
                 if (!isAutoSyncActive()) return@launch
                 // 避免在流式输出高刷期间打断或发半截数据
-                if (hasActiveGeneration && reason != "sse_revision" && reason != "sse_hello") return@launch
+                if (hasActiveGeneration && !isRemotePullReason(reason)) return@launch
+                launchSingleFlightSync(reason)
+            }
+        }
+    }
 
-                val config = currentConfig()
-                val result = incrementalSyncEngine.startBackgroundSync(config).await()
-                result.onSuccess {
-                    consecutiveFailures = 0
-                    hasLocalUnpushedMutation = false
-                    lastSyncFinishedAtMs = System.currentTimeMillis()
-                    if (isForeground && !sseBlockedByAuthOr404) {
-                        ensureRealtimeStreamRunning()
-                    }
-                }.onFailure { err ->
-                    if (err is CancellationException) return@onFailure
-                    consecutiveFailures++
-                    Log.w(TAG, "Auto sync ($reason) failed (#$consecutiveFailures): ${err.message}")
-                    if (consecutiveFailures < MAX_CONSECUTIVE_AUTO_FAILURES && isAutoSyncActive()) {
-                        val backoffMs = when (consecutiveFailures) {
-                            1 -> 5_000L
-                            2 -> 15_000L
-                            else -> 45_000L
-                        }
-                        scheduleSync("retry_$reason", debounceMs = backoffMs)
-                    }
+    private fun isRemotePullReason(reason: String): Boolean =
+        reason == "sse_revision" || reason == "sse_hello" || reason == "followup_remote_revision"
+
+    private fun launchSingleFlightSync(reason: String) {
+        val epochBeforeSync: Long
+        synchronized(jobLock) {
+            if (isSyncLoopExecuting) {
+                pendingFollowUpRequested = true
+                pendingFollowUpReason = pendingFollowUpReason ?: reason
+                return
+            }
+            isSyncLoopExecuting = true
+            dirtyDuringSync = false
+            pendingFollowUpRequested = false
+            pendingFollowUpReason = null
+            epochBeforeSync = localMutationEpoch
+            runningSyncJob = appScope.launch(Dispatchers.IO) {
+                executeSyncRound(reason, epochBeforeSync)
+            }
+        }
+    }
+
+    private suspend fun executeSyncRound(reason: String, epochBeforeSync: Long) {
+        val config = currentConfig()
+        val result = try {
+            syncRunner(config)
+        } catch (ce: CancellationException) {
+            synchronized(jobLock) {
+                isSyncLoopExecuting = false
+                runningSyncJob = null
+            }
+            throw ce
+        } catch (err: Throwable) {
+            Result.failure(err)
+        }
+
+        var nextFollowUp: Pair<String, Long>? = null
+        result.onSuccess { summary ->
+            consecutiveFailures = 0
+            lastSyncFinishedAtMs = System.currentTimeMillis()
+            synchronized(jobLock) {
+                isSyncLoopExecuting = false
+                runningSyncJob = null
+                val localChangedWhileSyncing = dirtyDuringSync || localMutationEpoch != epochBeforeSync
+                val remoteStillAhead = latestObservedRemoteRevision > summary.currentRevision
+                val explicitFollowUp = pendingFollowUpRequested
+                val explicitReason = pendingFollowUpReason
+                dirtyDuringSync = false
+                pendingFollowUpRequested = false
+                pendingFollowUpReason = null
+
+                hasLocalUnpushedMutation = localChangedWhileSyncing
+                _hasPendingLocalChanges.value = localChangedWhileSyncing
+
+                nextFollowUp = when {
+                    remoteStillAhead -> "followup_remote_revision" to sseSignalDebounceMs
+                    localChangedWhileSyncing -> "followup_local_dirty" to followUpSyncDebounceMs
+                    explicitFollowUp -> (explicitReason ?: "followup_requested") to followUpSyncDebounceMs
+                    else -> null
                 }
+            }
+            if (isForeground && !sseBlockedByAuthOr404) {
+                ensureRealtimeStreamRunning()
+            }
+            val followUp = nextFollowUp
+            if (followUp != null && isAutoSyncActive() && (!hasActiveGeneration || isRemotePullReason(followUp.first))) {
+                scheduleSync(
+                    reason = followUp.first,
+                    debounceMs = followUp.second,
+                    resetFailures = true,
+                )
+            }
+        }.onFailure { err ->
+            synchronized(jobLock) {
+                isSyncLoopExecuting = false
+                runningSyncJob = null
+            }
+            if (err is CancellationException) return@onFailure
+            consecutiveFailures++
+            logWarn("Auto sync ($reason) failed (#$consecutiveFailures): ${err.message}")
+            if (consecutiveFailures < MAX_CONSECUTIVE_AUTO_FAILURES && isAutoSyncActive()) {
+                val idx = (consecutiveFailures - 1).coerceIn(0, retryBackoffMs.lastIndex)
+                scheduleSync("retry_$reason", debounceMs = retryBackoffMs[idx])
             }
         }
     }
@@ -371,34 +539,56 @@ class AutoSyncCoordinator(
         ensureRealtimeStreamRunning()
     }
 
-    private fun ensureRealtimeStreamRunning() {
+    internal fun ensureRealtimeStreamRunning() {
         if (!isForeground || !isAutoSyncActive() || sseBlockedByAuthOr404) return
         synchronized(jobLock) {
             if (sseJob?.isActive == true) return
+            val sessionId = ++sseSessionCounter
+            activeSseSessionId = sessionId
             sseJob = appScope.launch(Dispatchers.IO) {
-                runRealtimeEventLoop()
+                runRealtimeEventLoop(sessionId)
             }
         }
     }
 
-    private fun stopRealtimeStream() {
+    internal fun stopRealtimeStream() {
+        val callToCancel: Call?
+        val jobToCancel: Job?
         synchronized(jobLock) {
-            sseJob?.cancel()
+            // 先作废会话令牌并清零连接态，再在锁外取消底层套接字，彻底杜绝竞态覆盖新连接状态
+            activeSseSessionId = 0L
+            callToCancel = activeSseCall
+            activeSseCall = null
+            jobToCancel = sseJob
             sseJob = null
+            _realtimeConnected.value = false
         }
-        _realtimeConnected.value = false
+        // 在锁外先主动取消 OkHttp Call，立即打断阻塞中的 reader.readLine()
+        runCatching { callToCancel?.cancel() }
+        jobToCancel?.cancel()
     }
 
-    private suspend fun runRealtimeEventLoop() {
+    private fun isCurrentSession(sessionId: Long): Boolean =
+        synchronized(jobLock) { activeSseSessionId == sessionId }
+
+    private fun setRealtimeConnectedIfCurrent(sessionId: Long, connected: Boolean) {
+        synchronized(jobLock) {
+            if (activeSseSessionId == sessionId) {
+                _realtimeConnected.value = connected
+            }
+        }
+    }
+
+    private suspend fun runRealtimeEventLoop(sessionId: Long) {
         var reconnectAttempt = 0
-        while (appScope.isActive && isForeground && isAutoSyncActive() && !sseBlockedByAuthOr404) {
+        while (appScope.isActive && isForeground && isAutoSyncActive() && !sseBlockedByAuthOr404 && isCurrentSession(sessionId)) {
             val config = currentConfig()
             val baseUrl = config.serverUrl.trim().trimEnd('/')
             val token = config.authToken.trim()
             if (!baseUrl.startsWith("http") || token.isBlank()) break
 
-            val deviceId = runCatching { incrementalSyncEngine.getClientDeviceId(config) }.getOrDefault("")
-            val cursor = runCatching { incrementalSyncEngine.getCurrentCursor() }.getOrDefault(0L)
+            val deviceId = runCatching { deviceIdProvider(config) }.getOrDefault("")
+            val cursor = runCatching { cursorProvider() }.getOrDefault(0L)
             val encodedDevice = URLEncoder.encode(deviceId, "UTF-8")
             val url = "$baseUrl/api/sync/v2/events?device_id=$encodedDevice&cursor=$cursor"
 
@@ -411,27 +601,43 @@ class AutoSyncCoordinator(
                 .build()
 
             val call = sseClient.newCall(req)
-            val cancelHandle = coroutineContext[Job]?.invokeOnCompletion { call.cancel() }
+            val abortedBeforeStart = synchronized(jobLock) {
+                if (activeSseSessionId != sessionId) {
+                    true
+                } else {
+                    activeSseCall = call
+                    false
+                }
+            }
+            if (abortedBeforeStart) {
+                call.cancel()
+                return
+            }
+
             try {
                 call.execute().use { resp ->
+                    if (!isCurrentSession(sessionId)) {
+                        call.cancel()
+                        return
+                    }
                     if (resp.code == 401 || resp.code == 403 || resp.code == 404) {
-                        Log.w(TAG, "Sync SSE stopped permanently for current config: HTTP ${resp.code}")
+                        logWarn("Sync SSE stopped permanently for current config: HTTP ${resp.code}")
                         sseBlockedByAuthOr404 = true
-                        _realtimeConnected.value = false
+                        setRealtimeConnectedIfCurrent(sessionId, false)
                         return
                     }
                     if (!resp.isSuccessful) {
                         throw IllegalStateException("HTTP ${resp.code}")
                     }
                     val body = resp.body ?: throw IllegalStateException("Empty SSE body")
-                    _realtimeConnected.value = true
+                    setRealtimeConnectedIfCurrent(sessionId, true)
                     reconnectAttempt = 0
 
                     BufferedReader(InputStreamReader(body.byteStream(), Charsets.UTF_8)).use { reader ->
                         var currentEvent = "message"
                         val dataBuf = StringBuilder()
 
-                        while (appScope.isActive && isForeground && isAutoSyncActive()) {
+                        while (appScope.isActive && isForeground && isAutoSyncActive() && isCurrentSession(sessionId)) {
                             val line = reader.readLine() ?: break
                             when {
                                 line.isEmpty() -> {
@@ -455,39 +661,39 @@ class AutoSyncCoordinator(
                 }
             } catch (ce: CancellationException) {
                 call.cancel()
-                _realtimeConnected.value = false
+                setRealtimeConnectedIfCurrent(sessionId, false)
                 throw ce
             } catch (err: Exception) {
                 call.cancel()
-                _realtimeConnected.value = false
-                if (!isForeground || !isAutoSyncActive()) break
+                setRealtimeConnectedIfCurrent(sessionId, false)
+                // 会话已被主动停止或切到后台时直接退出，不再重连也不误写新会话状态
+                if (!isCurrentSession(sessionId) || !isForeground || !isAutoSyncActive()) break
                 reconnectAttempt++
-                val backoffMs = when (reconnectAttempt) {
-                    1 -> 3_000L
-                    2 -> 8_000L
-                    3 -> 20_000L
-                    else -> 45_000L
-                }
-                Log.w(TAG, "Sync SSE disconnected (attempt $reconnectAttempt): ${err.message}")
-                delay(backoffMs)
+                val idx = (reconnectAttempt - 1).coerceIn(0, sseReconnectBackoffMs.lastIndex)
+                logWarn("Sync SSE disconnected (attempt $reconnectAttempt): ${err.message}")
+                delay(sseReconnectBackoffMs[idx])
             } finally {
-                cancelHandle?.dispose()
+                synchronized(jobLock) {
+                    if (activeSseCall === call) {
+                        activeSseCall = null
+                    }
+                }
             }
         }
-        _realtimeConnected.value = false
+        setRealtimeConnectedIfCurrent(sessionId, false)
     }
 
     private suspend fun handleSseEvent(eventType: String, rawData: String, myDeviceId: String) {
         if (eventType == "ping" || rawData.isBlank()) return
         val obj = runCatching { json.parseToJsonElement(rawData) as? JsonObject }.getOrNull() ?: return
-        val localCursor = runCatching { incrementalSyncEngine.getCurrentCursor() }.getOrDefault(0L)
+        val localCursor = runCatching { cursorProvider() }.getOrDefault(0L)
 
         when (eventType) {
             "hello" -> {
                 val remoteRev = (obj["current_revision"] as? JsonPrimitive)?.longOrNull ?: 0L
                 val behind = (obj["behind"] as? JsonPrimitive)?.booleanOrNull == true
                 if (behind || remoteRev > localCursor) {
-                    scheduleSync("sse_hello", debounceMs = SSE_SIGNAL_DEBOUNCE_MS, resetFailures = true)
+                    recordRemoteRevisionAndSchedule(remoteRev, "sse_hello")
                 }
             }
             "revision" -> {
@@ -495,10 +701,23 @@ class AutoSyncCoordinator(
                 val sourceDevice = (obj["source_device_id"] as? JsonPrimitive)?.content.orEmpty()
                 if (sourceDevice.isNotBlank() && sourceDevice == myDeviceId) return
                 if (remoteRev > localCursor) {
-                    scheduleSync("sse_revision", debounceMs = SSE_SIGNAL_DEBOUNCE_MS, resetFailures = true)
+                    recordRemoteRevisionAndSchedule(remoteRev, "sse_revision")
                 }
             }
         }
+    }
+
+    private fun recordRemoteRevisionAndSchedule(remoteRev: Long, reason: String) {
+        synchronized(jobLock) {
+            if (remoteRev > latestObservedRemoteRevision) {
+                latestObservedRemoteRevision = remoteRev
+            }
+        }
+        scheduleSync(reason, debounceMs = sseSignalDebounceMs, resetFailures = true)
+    }
+
+    private fun logWarn(msg: String) {
+        runCatching { Log.w(TAG, msg) }
     }
 
     private data class SyncConfigWatchKey(

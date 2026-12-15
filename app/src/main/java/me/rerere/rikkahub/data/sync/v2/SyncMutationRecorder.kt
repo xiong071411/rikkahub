@@ -69,6 +69,7 @@ class SyncMutationRecorder(
         entityType: String,
         entityId: String,
         rawPayloadJson: String,
+        emitEvent: Boolean = true,
     ) {
         if (isApplyingRemoteSync()) return
         val filesDir = filesDirProvider()
@@ -77,7 +78,7 @@ class SyncMutationRecorder(
             rawPayloadJson,
             filesDir,
         )
-        recordNormalizedUpsert(entityType, entityId, normPayload, contentHash)
+        recordNormalizedUpsert(entityType, entityId, normPayload, contentHash, emitEvent = emitEvent)
     }
 
     suspend fun recordNormalizedUpsert(
@@ -85,6 +86,7 @@ class SyncMutationRecorder(
         entityId: String,
         normPayload: String,
         contentHash: String,
+        emitEvent: Boolean = true,
     ) {
         if (isApplyingRemoteSync()) return
         val now = System.currentTimeMillis()
@@ -132,7 +134,7 @@ class SyncMutationRecorder(
             )
             true
         }
-        if (recorded) {
+        if (recorded && emitEvent) {
             _mutationsRecorded.tryEmit(Unit)
         }
     }
@@ -140,6 +142,7 @@ class SyncMutationRecorder(
     suspend fun recordDelete(
         entityType: String,
         entityId: String,
+        emitEvent: Boolean = true,
     ) {
         if (isApplyingRemoteSync()) return
         val delHash = CanonicalSyncHash.computeSemanticHash(entityType, "")
@@ -189,7 +192,7 @@ class SyncMutationRecorder(
             )
             true
         }
-        if (recorded) {
+        if (recorded && emitEvent) {
             _mutationsRecorded.tryEmit(Unit)
         }
     }

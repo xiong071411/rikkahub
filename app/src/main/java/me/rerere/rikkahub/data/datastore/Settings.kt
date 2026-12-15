@@ -262,6 +262,8 @@ data class SyncServerConfig(
     val onlySyncRecentAttachments7d: Boolean = false,
     // 本机附件下载策略（仅影响当前设备下载，不影响本机新附件上传与云端备份；null 时按旧布尔字段平滑迁移）
     val attachmentDownloadPolicy: AttachmentDownloadPolicy? = null,
+    // 最近一次与当前同步服务端握手确认的云端记忆整理能力（null=尚未确认，true=支持，false=明确不支持并降级本机整理）
+    val serverSupportsMemoryConsolidation: Boolean? = null,
     val lastSyncTime: Long = 0L,
     val deviceName: String = "",
 ) {
@@ -273,4 +275,19 @@ data class SyncServerConfig(
     /** 是否已配置可用的同步服务器地址与访问令牌。 */
     val isSyncEndpointConfigured: Boolean
         get() = serverUrl.trim().startsWith("http") && authToken.isNotBlank()
+
+    /**
+     * 综合运行时探测与持久化缓存，判断当前同步服务端是否确认支持云端记忆整理：
+     * - 明确返回 true -> 支持；
+     * - 明确返回 false -> 不支持（自动降级回本机整理）；
+     * - 尚未探测（null）-> 仅对曾成功同步过的旧配置平滑宽限至首次握手，新配置默认等待握手确认。
+     */
+    fun isServerMemoryConsolidationSupported(runtimeCapability: Boolean?): Boolean {
+        val effective = runtimeCapability ?: serverSupportsMemoryConsolidation
+        return when (effective) {
+            true -> true
+            false -> false
+            null -> lastSyncTime > 0L
+        }
+    }
 }

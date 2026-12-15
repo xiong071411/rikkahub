@@ -126,6 +126,7 @@ fun SyncTab(
     val syncConfig = settings.syncServerConfig
     val isSyncing by vm.isSyncing.collectAsStateWithLifecycle()
     val realtimeConnected by vm.realtimeSyncConnected.collectAsStateWithLifecycle()
+    val serverSupportsMemoryConsolidation by vm.serverSupportsMemoryConsolidation.collectAsStateWithLifecycle()
     val syncStatusMessage by vm.syncStatusMessage.collectAsStateWithLifecycle()
     val syncErrorMessage by vm.syncErrorMessage.collectAsStateWithLifecycle()
     val syncWarnings by vm.syncWarnings.collectAsStateWithLifecycle()
@@ -440,6 +441,9 @@ fun SyncTab(
 
         // 云端记忆整理与统一模型选择（方案 2A）
         CardGroup(title = { Text("云端记忆整理与冲突融合") }) {
+            val serverMemSupported = syncConfig.isServerMemoryConsolidationSupported(serverSupportsMemoryConsolidation)
+            val showServerMemFallbackHint =
+                settings.serverMemoryConsolidation && syncConfig.isSyncEndpointConfigured && !serverMemSupported
             switchItem(
                 checked = settings.serverMemoryConsolidation,
                 onCheckedChange = { enabled ->
@@ -447,7 +451,19 @@ fun SyncTab(
                 },
                 headlineContent = { Text("由服务端统一自动整理记忆") },
                 supportingContent = {
-                    Text("开启自动同步时，新对话由服务端统一整理记忆并秒推回全端，手机/手表不再各自重复跑后台整理；仍随时支持在本机手动编辑或手动整理记忆")
+                    if (showServerMemFallbackHint) {
+                        val effectiveCap = serverSupportsMemoryConsolidation ?: syncConfig.serverSupportsMemoryConsolidation
+                        Text(
+                            text = if (effectiveCap == false) {
+                                "当前同步服务器暂不支持云端记忆整理，已自动降级为本机整理；升级服务端后将自动恢复云端整理"
+                            } else {
+                                "尚未与当前服务器完成能力握手，确认支持前暂由本机兜底整理（点击“测试连接”或完成一次同步即可确认）"
+                            },
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    } else {
+                        Text("开启自动同步时，新对话由服务端统一整理记忆并秒推回全端，手机/手表不再各自重复跑后台整理；仍随时支持在本机手动编辑或手动整理记忆")
+                    }
                 },
             )
             formItem(
@@ -577,7 +593,18 @@ fun SyncTab(
                 ) {
                     OutlinedTextField(
                         value = syncConfig.serverUrl,
-                        onValueChange = { updateConfig { cfg -> cfg.copy(serverUrl = it) } },
+                        onValueChange = {
+                            updateConfig { cfg ->
+                                cfg.copy(
+                                    serverUrl = it,
+                                    serverSupportsMemoryConsolidation = if (cfg.serverUrl.trim() == it.trim()) {
+                                        cfg.serverSupportsMemoryConsolidation
+                                    } else {
+                                        null
+                                    },
+                                )
+                            }
+                        },
                         label = { Text(stringResource(R.string.backup_page_sync_server_url)) },
                         placeholder = { Text("https://sync.qingningplayer.top") },
                         singleLine = true,

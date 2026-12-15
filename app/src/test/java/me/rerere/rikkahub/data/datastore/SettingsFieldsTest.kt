@@ -128,6 +128,21 @@ class SettingsFieldsTest {
                 attachmentDownloadPolicy = AttachmentDownloadPolicy.ON_DEMAND,
             ).effectiveAttachmentDownloadPolicy,
         )
+        assertEquals(
+            false,
+            SyncServerConfig(lastSyncTime = 0L, serverSupportsMemoryConsolidation = null)
+                .isServerMemoryConsolidationSupported(null),
+        )
+        assertEquals(
+            true,
+            SyncServerConfig(lastSyncTime = 100L, serverSupportsMemoryConsolidation = null)
+                .isServerMemoryConsolidationSupported(null),
+        )
+        assertEquals(
+            false,
+            SyncServerConfig(lastSyncTime = 100L, serverSupportsMemoryConsolidation = true)
+                .isServerMemoryConsolidationSupported(false),
+        )
     }
 }
 
@@ -198,6 +213,7 @@ private val SAMPLE = Settings(
         autoSyncEnabled = false,
         onlySyncRecentAttachments7d = true,
         attachmentDownloadPolicy = AttachmentDownloadPolicy.ON_DEMAND,
+        serverSupportsMemoryConsolidation = true,
         lastSyncTime = 42L,
         deviceName = "SamplePhone",
     ),

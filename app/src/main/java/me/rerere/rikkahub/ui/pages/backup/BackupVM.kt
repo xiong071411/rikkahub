@@ -55,6 +55,7 @@ class BackupVM(
 
     val isSyncing = incrementalSyncEngine.isSyncing
     val realtimeSyncConnected = autoSyncCoordinator.realtimeConnected
+    val serverSupportsMemoryConsolidation = incrementalSyncEngine.serverSupportsMemoryConsolidation
     val syncStatusMessage = incrementalSyncEngine.syncStatusMessage
     val syncErrorMessage = incrementalSyncEngine.syncErrorMessage
     val syncWarnings = incrementalSyncEngine.syncWarnings

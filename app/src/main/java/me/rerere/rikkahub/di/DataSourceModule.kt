@@ -170,10 +170,12 @@ val dataSourceModule = module {
             isAppVisible = { ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) },
             shouldDeferAutoConsolidation = {
                 val s = get<SettingsStore>().settingsFlow.value
+                val runtimeCap = get<me.rerere.rikkahub.data.sync.engine.IncrementalSyncEngine>()
+                    .serverSupportsMemoryConsolidation.value
                 s.serverMemoryConsolidation &&
                     s.syncServerConfig.autoSyncEnabled &&
-                    s.syncServerConfig.authToken.isNotBlank() &&
-                    s.syncServerConfig.serverUrl.trim().startsWith("http")
+                    s.syncServerConfig.isSyncEndpointConfigured &&
+                    s.syncServerConfig.isServerMemoryConsolidationSupported(runtimeCap)
             },
         )
     }

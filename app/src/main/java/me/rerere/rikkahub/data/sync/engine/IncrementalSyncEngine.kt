@@ -478,8 +478,15 @@ class IncrementalSyncEngine(
     private val _serverSupportsEvents = MutableStateFlow(false)
     val serverSupportsEvents: StateFlow<Boolean> = _serverSupportsEvents.asStateFlow()
 
-    private val _serverSupportsMemoryConsolidation = MutableStateFlow(false)
-    val serverSupportsMemoryConsolidation: StateFlow<Boolean> = _serverSupportsMemoryConsolidation.asStateFlow()
+    private val _serverSupportsMemoryConsolidation = MutableStateFlow<Boolean?>(null)
+    val serverSupportsMemoryConsolidation: StateFlow<Boolean?> = _serverSupportsMemoryConsolidation.asStateFlow()
+
+    // 纯内存态计数快照（仅在同步结束或冲突处理后更新，供顶栏状态指示器零 SQLite 订阅，保护 32 位手表）
+    private val _unresolvedConflictCount = MutableStateFlow(0)
+    val unresolvedConflictCount: StateFlow<Int> = _unresolvedConflictCount.asStateFlow()
+
+    private val _pendingFileCount = MutableStateFlow(0)
+    val pendingFileCount: StateFlow<Int> = _pendingFileCount.asStateFlow()
 
     suspend fun getClientDeviceId(config: SyncServerConfig): String = getOrCreateClientDeviceId(config)
 
@@ -607,7 +614,20 @@ class IncrementalSyncEngine(
     suspend fun testConnection(config: SyncServerConfig): Result<SyncV2InfoResponseDto> = withContext(Dispatchers.IO) {
         runCatching {
             val (baseUrl, token) = validateConfigOrThrow(config)
-            fetchServerInfo(baseUrl, token)
+            val info = fetchServerInfo(baseUrl, token)
+            _serverSupportsEvents.value = info.supports_events_stream
+            _serverSupportsMemoryConsolidation.value = info.supports_server_memory_consolidation
+            val configuredUrl = settingsStore.settingsFlow.value.syncServerConfig.serverUrl.trim().trimEnd('/')
+            if (configuredUrl == baseUrl) {
+                settingsStore.update { current ->
+                    current.copy(
+                        syncServerConfig = current.syncServerConfig.copy(
+                            serverSupportsMemoryConsolidation = info.supports_server_memory_consolidation,
+                        )
+                    )
+                }
+            }
+            info
         }
     }
 
@@ -956,14 +976,20 @@ class IncrementalSyncEngine(
                     val deferredOnDemandFilesCount = attachmentOutcome.deferredOnDemandFiles
                     syncV2Dao.upsertMeta(SyncMetaEntity(META_ATTACHMENT_BASELINE_SCANNED, "1"))
 
-                    conflictsCount += (syncV2Dao.getUnresolvedConflicts().size - conflictsBeforeFiles).coerceAtLeast(0)
+                    val unresolvedAfterFiles = syncV2Dao.getUnresolvedConflicts().size
+                    conflictsCount += (unresolvedAfterFiles - conflictsBeforeFiles).coerceAtLeast(0)
                     val pendingFiles = syncV2Dao.getAllFileQueue().size
+                    _unresolvedConflictCount.value = unresolvedAfterFiles
+                    _pendingFileCount.value = pendingFiles
                     syncV2Dao.upsertMeta(SyncMetaEntity(META_COVERAGE, SyncSettingsContract.COVERAGE_VERSION))
-                    // Step 4: 更新最后同步时间并清理旧版遗留墓碑表
+                    // Step 4: 更新最后同步时间、服务端能力声明并清理旧版遗留墓碑表
                     val nowTime = System.currentTimeMillis()
                     settingsStore.update { current ->
                         current.copy(
-                            syncServerConfig = current.syncServerConfig.copy(lastSyncTime = nowTime)
+                            syncServerConfig = current.syncServerConfig.copy(
+                                lastSyncTime = nowTime,
+                                serverSupportsMemoryConsolidation = serverInfo.supports_server_memory_consolidation,
+                            )
                         )
                     }
                     conversationBridge.purgeLegacyTombstones(nowTime - 30L * 24 * 3600 * 1000)
@@ -1039,6 +1065,7 @@ class IncrementalSyncEngine(
             // 不带 RemoteSyncApplyContext 写入，使其自动进入 sync_outbox 同步至云端
             conversationBridge.insertForkedConversation(forked)
             syncV2Dao.markConflictResolved(conflictId)
+            _unresolvedConflictCount.value = syncV2Dao.getUnresolvedConflicts().size
             ackRemoteConflictQuietly(conflictId, config)
             forked
         }
@@ -1102,6 +1129,7 @@ class IncrementalSyncEngine(
             }
 
             syncV2Dao.markConflictResolved(conflictId)
+            _unresolvedConflictCount.value = syncV2Dao.getUnresolvedConflicts().size
             ackRemoteConflictQuietly(conflictId, config)
         }
     }
@@ -1115,6 +1143,7 @@ class IncrementalSyncEngine(
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             syncV2Dao.markConflictResolved(conflictId)
+            _unresolvedConflictCount.value = syncV2Dao.getUnresolvedConflicts().size
             ackRemoteConflictQuietly(conflictId, config)
         }
     }
@@ -1614,10 +1643,10 @@ class IncrementalSyncEngine(
             if ((!currentState.deleted && localHash != currentState.lastSyncedHash) ||
                 (currentState.deleted && local != null)) {
                 if (local != null) {
-                    syncMutationRecorder.recordUpsert(change.entity_type, change.entity_id, local)
+                    syncMutationRecorder.recordUpsert(change.entity_type, change.entity_id, local, emitEvent = false)
                 } else if (change.entity_type !in
                     setOf("translation_history", "managed_file")) {
-                    syncMutationRecorder.recordDelete(change.entity_type, change.entity_id)
+                    syncMutationRecorder.recordDelete(change.entity_type, change.entity_id, emitEvent = false)
                 }
                 if (syncV2Dao.getOutboxEntry(change.entity_type, change.entity_id) != null) return false
             }
@@ -2176,7 +2205,7 @@ class IncrementalSyncEngine(
                         val state = statesByKey[entityType to entityId]
                         if ((state != null && !state.deleted) ||
                             syncV2Dao.getOutboxEntry(entityType, entityId) != null) {
-                            syncMutationRecorder.recordDelete(entityType, entityId)
+                            syncMutationRecorder.recordDelete(entityType, entityId, emitEvent = false)
                         }
                     }
                 }
@@ -2187,7 +2216,7 @@ class IncrementalSyncEngine(
                     val (norm, hash) = CanonicalSyncHash.normalizeAndComputeHash(entityType, rawJson, localFilesDir)
                     val state = statesByKey[key]
                     if (state == null || state.deleted || state.lastSyncedHash != hash) {
-                        syncMutationRecorder.recordNormalizedUpsert(entityType, entityId, norm, hash)
+                        syncMutationRecorder.recordNormalizedUpsert(entityType, entityId, norm, hash, emitEvent = false)
                         localRefFiles.addAll(
                             CanonicalSyncHash.extractReferencedFilesFromEntity(entityType, norm, localFilesDir)
                         )
@@ -2208,7 +2237,7 @@ class IncrementalSyncEngine(
                         key.first !in setOf("file_asset", "managed_file") &&
                         !(key.first == "conversation" && key.second in replayingConversationIds) &&
                         !isUnavailable(key.first, key.second)) {
-                        syncMutationRecorder.recordDelete(key.first, key.second)
+                        syncMutationRecorder.recordDelete(key.first, key.second, emitEvent = false)
                     }
                 }
 
@@ -2250,7 +2279,7 @@ class IncrementalSyncEngine(
             val (norm, hash) = CanonicalSyncHash.normalizeAndComputeHash(entityType, rawJson, localFilesDir)
             val state = statesByKey[key]
             if (state == null || state.deleted || state.lastSyncedHash != hash) {
-                syncMutationRecorder.recordNormalizedUpsert(entityType, entityId, norm, hash)
+                syncMutationRecorder.recordNormalizedUpsert(entityType, entityId, norm, hash, emitEvent = false)
             }
             if (includeRoomEntities) {
                 localRefFiles.addAll(
@@ -2266,7 +2295,7 @@ class IncrementalSyncEngine(
                 key.first !in setOf("file_asset", "managed_file") &&
                 !(key.first == "conversation" && key.second in replayingConversationIds) &&
                 !isUnavailable(key.first, key.second)) {
-                syncMutationRecorder.recordDelete(key.first, key.second)
+                syncMutationRecorder.recordDelete(key.first, key.second, emitEvent = false)
             }
         }
 
