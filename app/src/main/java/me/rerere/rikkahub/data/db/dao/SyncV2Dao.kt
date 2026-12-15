@@ -14,10 +14,34 @@ import me.rerere.rikkahub.data.db.entity.SyncMetaEntity
 import me.rerere.rikkahub.data.db.entity.SyncOutboxEntity
 
 /**
+ * 单次查询聚合 Sync V2 仪表盘所需的四项统计，替代 4 条并发 Room Flow 监听，
+ * 减少表失效刷新次数与 CursorWindow 并发分配。
+ */
+data class SyncDashboardStatsRow(
+    val unresolvedConflictCount: Int,
+    val pendingFileCount: Int,
+    val outboxCount: Int,
+    val currentRevisionRaw: String?,
+)
+
+/**
  * Sync V2 状态、离线队列、延迟收件箱、双副本冲突与附件重试队列 DAO。
  */
 @Dao
 interface SyncV2Dao {
+    // ---- 合并仪表盘统计 ----
+
+    @Query(
+        """
+        SELECT
+            (SELECT COUNT(*) FROM sync_conflicts WHERE resolved = 0) AS unresolvedConflictCount,
+            (SELECT COUNT(*) FROM sync_file_queue) AS pendingFileCount,
+            (SELECT COUNT(*) FROM sync_outbox) AS outboxCount,
+            (SELECT value FROM sync_meta WHERE `key` = :cursorKey LIMIT 1) AS currentRevisionRaw
+        """
+    )
+    fun observeDashboardStats(cursorKey: String): Flow<SyncDashboardStatsRow>
+
     // ---- sync_meta ----
 
     @Query("SELECT value FROM sync_meta WHERE `key` = :key LIMIT 1")

@@ -3,6 +3,7 @@ package me.rerere.rikkahub.ui.pages.chat
 import android.app.Application
 import android.content.Context
 import android.net.Uri
+import android.os.Process
 import android.util.Log
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -19,16 +20,20 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.rerere.ai.provider.Model
@@ -70,6 +75,21 @@ import kotlin.uuid.Uuid
 
 private const val TAG = "ChatVM"
 private const val DRAFT_SAVE_DEBOUNCE_MS = 300L
+private const val STREAM_UI_THROTTLE_64BIT_MS = 32L
+private const val STREAM_UI_THROTTLE_32BIT_MS = 64L
+
+/**
+ * 仅在流式生成期间按窗口合帧，非生成期 0ms 直通；基于 conflate() 保证末帧绝不丢弃。
+ */
+internal fun <T> Flow<T>.throttleLatestWhile(
+    intervalMs: Long,
+    shouldThrottle: () -> Boolean,
+): Flow<T> = conflate().transform { value ->
+    emit(value)
+    if (intervalMs > 0L && shouldThrottle()) {
+        delay(intervalMs)
+    }
+}
 
 class ChatVM(
     id: String,
@@ -121,6 +141,14 @@ class ChatVM(
         chatService
             .getGenerationJobStateFlow(_conversationId)
             .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    // 供 UI 渲染收集的会话流：流式生成期间按 32ms(64位)/64ms(32位手表) 合帧，避免快模型每 token 引发整页重组风暴
+    val uiConversation: StateFlow<Conversation> = conversation
+        .throttleLatestWhile(
+            intervalMs = if (Process.is64Bit()) STREAM_UI_THROTTLE_64BIT_MS else STREAM_UI_THROTTLE_32BIT_MS,
+            shouldThrottle = { conversationJob.value != null },
+        )
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), conversation.value)
 
     val sessionActivity: StateFlow<SessionActivity?> =
         chatService

@@ -118,6 +118,14 @@ private val PERMANENT_ATTACHMENT_DIRS = setOf("avatar", "fonts", "skills")
 
 // ==================== Sync V2 传输 DTO ====================
 
+/** 单查询聚合的同步状态摘要（冲突数、待传附件数、待推队列数、当前修订号）。 */
+data class SyncDashboardSnapshot(
+    val unresolvedConflictCount: Int = 0,
+    val pendingFileCount: Int = 0,
+    val outboxCount: Int = 0,
+    val currentRevision: Long = 0L,
+)
+
 @Serializable
 data class SyncV2InfoResponseDto(
     val protocol_version: Int = 2,
@@ -508,7 +516,17 @@ class IncrementalSyncEngine(
         "media_record" to 9,
     )
 
-    // ---- 响应式状态查询（供 SyncTab 与冲突中心低开销订阅） ----
+    // ---- 响应式状态查询（供 SyncTab 与设置页单连接低开销订阅） ----
+
+    fun observeDashboardStats(): Flow<SyncDashboardSnapshot> =
+        syncV2Dao.observeDashboardStats(META_CURSOR).map { row ->
+            SyncDashboardSnapshot(
+                unresolvedConflictCount = row.unresolvedConflictCount,
+                pendingFileCount = row.pendingFileCount,
+                outboxCount = row.outboxCount,
+                currentRevision = row.currentRevisionRaw?.toLongOrNull() ?: 0L,
+            )
+        }
 
     fun observeUnresolvedConflicts(): Flow<List<SyncConflictEntity>> =
         syncV2Dao.observeUnresolvedConflicts()

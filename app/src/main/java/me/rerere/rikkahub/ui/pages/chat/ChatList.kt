@@ -1,4 +1,5 @@
 package me.rerere.rikkahub.ui.pages.chat
+import android.os.Process
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
@@ -56,6 +57,7 @@ import kotlin.uuid.Uuid
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import me.rerere.ai.ui.UIMessage
+import me.rerere.rikkahub.BuildConfig
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.getAssistantById
 import me.rerere.rikkahub.data.files.ChatReadingProgress
@@ -405,6 +407,7 @@ private fun ChatListNormal(
             }
         }
 
+        val useOffscreenFadingEdge = remember { Process.is64Bit() && BuildConfig.SCALE_FACTOR >= 0.99f }
         ChatFontProvider(displaySetting = settings.displaySetting) {
             LazyColumn(
                 state = state,
@@ -417,8 +420,22 @@ private fun ChatListNormal(
                 verticalArrangement = Arrangement.Top,
                 modifier = Modifier
                     .fillMaxSize()
-                    .topFadingEdge(innerPadding.calculateTopPadding() + 24.dp)
-                    .hazeSource(state = hazeState),
+                    // 32 位/手表 50% 缩放变体跳过全屏 CompositingStrategy.Offscreen 离屏合成，大幅减轻手表 GPU 压力
+                    .then(
+                        if (useOffscreenFadingEdge) {
+                            Modifier.topFadingEdge(innerPadding.calculateTopPadding() + 24.dp)
+                        } else {
+                            Modifier
+                        }
+                    )
+                    // 仅在开启模糊/玻璃背景时挂载 hazeSource，避免默认关闭态每帧记录离屏层
+                    .then(
+                        if (settings.displaySetting.enableBlurEffect) {
+                            Modifier.hazeSource(state = hazeState)
+                        } else {
+                            Modifier
+                        }
+                    ),
             ) {
             itemsIndexed(
                 items = flatModel.items,

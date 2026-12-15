@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.AlertDialog
@@ -24,6 +25,7 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PermanentNavigationDrawer
@@ -50,6 +52,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -120,7 +123,7 @@ fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null, as
     val scope = rememberCoroutineScope()
 
     val setting by vm.settings.collectAsStateWithLifecycle()
-    val conversation by vm.conversation.collectAsStateWithLifecycle()
+    val conversation by vm.uiConversation.collectAsStateWithLifecycle()
     val loadingJob by vm.conversationJob.collectAsStateWithLifecycle()
     val sessionActivity by vm.sessionActivity.collectAsStateWithLifecycle()
     val processingStatus by vm.processingStatus.collectAsStateWithLifecycle()
@@ -130,12 +133,14 @@ fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null, as
     val savedReadingProgress by vm.savedReadingProgress.collectAsStateWithLifecycle()
     val collapsedBlockKeys by vm.collapsedBlockKeys.collectAsStateWithLifecycle()
 
+    val flatListCache = remember(id) { ChatFlatListCache() }
     val flatModel = remember(
         conversation.messageNodes,
         assistant,
         loadingJob != null,
         sessionActivity == SessionActivity.Compressing,
         collapsedBlockKeys,
+        flatListCache,
     ) {
         ChatFlatListModel.build(
             nodes = conversation.messageNodes,
@@ -143,6 +148,7 @@ fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null, as
             loading = loadingJob != null,
             compressing = sessionActivity == SessionActivity.Compressing,
             collapsedBlockKeys = collapsedBlockKeys,
+            cache = flatListCache,
         )
     }
 
@@ -244,7 +250,7 @@ fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null, as
                 drawerContent = {
                     ChatDrawerContent(
                         navController = navController,
-                        current = conversation,
+                        currentId = conversation.id,
                         vm = vm,
                         settings = setting
                     )
@@ -275,15 +281,30 @@ fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null, as
         }
 
         else -> {
+            // 抽屉完全关闭时不挂载会话列表分页查询与抽屉子树，仅在打开/拖拽/动画可见时按需挂载，
+            // 且只传 conversation.id，彻底隔离流式输出对抽屉的无效重组。
+            val drawerWidthPx = with(LocalDensity.current) { 300.dp.toPx() }
+            val showDrawerContent by remember(drawerState, drawerWidthPx) {
+                derivedStateOf {
+                    drawerState.isOpen ||
+                        drawerState.targetValue == DrawerValue.Open ||
+                        drawerState.isAnimationRunning ||
+                        (!drawerState.currentOffset.isNaN() && kotlin.math.abs(drawerState.currentOffset) < drawerWidthPx - 1f)
+                }
+            }
             ModalNavigationDrawer(
                 drawerState = drawerState,
                 drawerContent = {
-                    ChatDrawerContent(
-                        navController = navController,
-                        current = conversation,
-                        vm = vm,
-                        settings = setting
-                    )
+                    if (showDrawerContent) {
+                        ChatDrawerContent(
+                            navController = navController,
+                            currentId = conversation.id,
+                            vm = vm,
+                            settings = setting
+                        )
+                    } else {
+                        ModalDrawerSheet(modifier = Modifier.width(300.dp)) {}
+                    }
                 }
             ) {
                 ChatPageContent(
@@ -400,7 +421,10 @@ private fun ChatPageContent(
         color = MaterialTheme.colorScheme.background,
         modifier = Modifier.fillMaxSize()
     ) {
-        AssistantBackground(setting = setting, modifier = Modifier.hazeSource(hazeState))
+        AssistantBackground(
+            setting = setting,
+            modifier = if (setting.displaySetting.enableBlurEffect) Modifier.hazeSource(hazeState) else Modifier,
+        )
         Scaffold(
             topBar = {
                 TopBar(

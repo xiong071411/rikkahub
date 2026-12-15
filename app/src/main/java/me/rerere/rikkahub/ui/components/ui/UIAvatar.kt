@@ -3,14 +3,15 @@ package me.rerere.rikkahub.ui.components.ui
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -37,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -100,6 +102,109 @@ fun UIAvatar(
     onUpdate: ((Avatar) -> Unit)? = null,
     onClick: (() -> Unit)? = null
 ) {
+    // 列表项中的只读头像（onUpdate == null）走纯轻量路径，彻底避免每行 koinInject + 注册 ActivityResultLauncher
+    if (onUpdate == null) {
+        AvatarSurfaceContent(
+            name = name,
+            value = value,
+            shape = shape,
+            onClick = onClick,
+            modifier = modifier,
+        )
+        return
+    }
+
+    EditableUIAvatar(
+        name = name,
+        value = value,
+        shape = shape,
+        onUpdate = onUpdate,
+        onClick = onClick,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun AvatarSurfaceContent(
+    name: String,
+    value: Avatar,
+    shape: Shape,
+    onClick: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+    overlay: (@Composable BoxScope.() -> Unit)? = null,
+) {
+    val content: @Composable () -> Unit = {
+        when (value) {
+            is Avatar.Image -> {
+                AsyncImage(
+                    model = value.url,
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop,
+                )
+            }
+
+            is Avatar.Emoji -> {
+                // 仅 Emoji 需要根据头像容器宽度动态调整字号上限，图片与渐变头像不触发 BoxWithConstraints 子组合
+                BoxWithConstraints(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    Text(
+                        text = value.content,
+                        autoSize = TextAutoSize.StepBased(
+                            minFontSize = 15.sp,
+                            // 大头像里表情跟着放大，小头像保持原来的 30sp 上限
+                            maxFontSize = maxOf(30f, maxWidth.value * 0.45f).sp,
+                        ),
+                        lineHeight = 0.8.em,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(5.dp),
+                    )
+                }
+            }
+
+            is Avatar.Dummy -> {
+                ProceduralAvatar(
+                    name = name,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+    }
+
+    Box(modifier = modifier.then(Modifier.size(32.dp))) {
+        if (onClick != null) {
+            Surface(
+                shape = shape,
+                modifier = Modifier.fillMaxSize(),
+                onClick = onClick,
+                tonalElevation = 4.dp,
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                content = content,
+            )
+        } else {
+            Surface(
+                shape = shape,
+                modifier = Modifier.fillMaxSize(),
+                tonalElevation = 4.dp,
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                content = content,
+            )
+        }
+        overlay?.invoke(this)
+    }
+}
+
+@Composable
+private fun EditableUIAvatar(
+    name: String,
+    value: Avatar,
+    shape: Shape,
+    onUpdate: (Avatar) -> Unit,
+    onClick: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
     val filesManager: FilesManager = koinInject()
     var showPickOption by remember { mutableStateOf(false) }
     var showEmojiPicker by remember { mutableStateOf(false) }
@@ -109,7 +214,7 @@ fun UIAvatar(
     fun saveAvatarImage(uri: Uri) {
         val localUris = filesManager.createChatFilesByContents(listOf(uri))
         localUris.firstOrNull()?.let { localUri ->
-            onUpdate?.invoke(Avatar.Image(localUri.toString()))
+            onUpdate(Avatar.Image(localUri.toString()))
         }
     }
 
@@ -126,57 +231,16 @@ fun UIAvatar(
         uri?.let(launchImageCrop)
     }
 
-    Box(modifier = modifier.then(Modifier.size(32.dp))) {
-        Surface(
-            shape = shape,
-            modifier = Modifier.fillMaxSize(),
-            onClick = {
-                onClick?.invoke()
-                if (onUpdate != null) showPickOption = true
-            },
-            tonalElevation = 4.dp,
-            color = MaterialTheme.colorScheme.secondaryContainer,
-        ) {
-            BoxWithConstraints(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier.fillMaxSize()
-            ) {
-                when (value) {
-                    is Avatar.Image -> {
-                        AsyncImage(
-                            model = value.url,
-                            contentDescription = null,
-                            modifier = Modifier.fillMaxSize(),
-                            contentScale = ContentScale.Crop,
-                        )
-                    }
-
-                    is Avatar.Emoji -> {
-                        Text(
-                            text = value.content,
-                            autoSize = TextAutoSize.StepBased(
-                                minFontSize = 15.sp,
-                                // 大头像里表情跟着放大，小头像保持原来的 30sp 上限
-                                maxFontSize = maxOf(30f, maxWidth.value * 0.45f).sp,
-                            ),
-                            lineHeight = 0.8.em,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(5.dp)
-                        )
-                    }
-
-                    is Avatar.Dummy -> {
-                        ProceduralAvatar(
-                            name = name,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-                }
-            }
-        }
-
-        // Show edit icon when editable
-        if (onUpdate != null) {
+    AvatarSurfaceContent(
+        name = name,
+        value = value,
+        shape = shape,
+        onClick = {
+            onClick?.invoke()
+            showPickOption = true
+        },
+        modifier = modifier,
+        overlay = {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
@@ -194,8 +258,8 @@ fun UIAvatar(
                     tint = MaterialTheme.colorScheme.onTertiaryContainer
                 )
             }
-        }
-    }
+        },
+    )
 
     if (showPickOption) {
         AlertDialog(
@@ -240,7 +304,7 @@ fun UIAvatar(
                     Button(
                         onClick = {
                             showPickOption = false
-                            onUpdate?.invoke(Avatar.Dummy)
+                            onUpdate(Avatar.Dummy)
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -269,7 +333,7 @@ fun UIAvatar(
         ) {
             EmojiPicker(
                 onEmojiSelected = { emoji ->
-                    onUpdate?.invoke(Avatar.Emoji(content = emoji.emoji))
+                    onUpdate(Avatar.Emoji(content = emoji.emoji))
                     showEmojiPicker = false
                 },
                 modifier = Modifier
@@ -301,7 +365,7 @@ fun UIAvatar(
                 TextButton(
                     onClick = {
                         if (urlInput.isNotBlank()) {
-                            onUpdate?.invoke(Avatar.Image(urlInput.trim()))
+                            onUpdate(Avatar.Image(urlInput.trim()))
                             showUrlInput = false
                         }
                     }
@@ -327,15 +391,18 @@ private fun ProceduralAvatar(name: String, modifier: Modifier = Modifier) {
     val (fromColor, toColor) = remember(name) {
         vercelAvatarColors(name.ifBlank { "?" })
     }
-    Canvas(modifier = modifier) {
-        drawRect(
-            brush = Brush.linearGradient(
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val brush = Brush.linearGradient(
                 colors = listOf(fromColor, toColor),
-                start = Offset(0f, 0f),
-                end = Offset(size.width, size.height)
+                start = Offset.Zero,
+                end = Offset(size.width, size.height),
             )
-        )
-    }
+            onDrawBehind {
+                drawRect(brush = brush)
+            }
+        }
+    )
 }
 
 private fun vercelAvatarColors(name: String): Pair<Color, Color> {

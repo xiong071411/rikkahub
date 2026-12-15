@@ -54,7 +54,6 @@ import me.rerere.hugeicons.stroke.Refresh01
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.ConversationSortOrder
 import me.rerere.rikkahub.data.datastore.Settings
-import me.rerere.rikkahub.data.datastore.getAssistantById
 import me.rerere.rikkahub.data.model.Avatar
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.ui.components.ui.UIAvatar
@@ -88,6 +87,11 @@ fun ConversationsTab(
         return
     }
 
+    val assistantById = remember(settings.assistants) {
+        settings.assistants.associateBy { it.id }
+    }
+    val sortOrder = settings.displaySetting.conversationSortOrder
+
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
@@ -119,9 +123,11 @@ fun ConversationsTab(
                 )
 
                 is ConversationListItem.Item -> {
+                    val assistant = assistantById[item.conversation.assistantId]
                     ConversationRow(
                         conversation = item.conversation,
-                        settings = settings,
+                        assistant = assistant,
+                        sortOrder = sortOrder,
                         generating = item.conversation.id in generatingIds,
                         selected = item.conversation.id.toString() == selectedId,
                         onClick = { onClick(item.conversation) },
@@ -169,7 +175,8 @@ private fun GroupHeader(
 @Composable
 private fun ConversationRow(
     conversation: Conversation,
-    settings: Settings,
+    assistant: me.rerere.rikkahub.data.model.Assistant?,
+    sortOrder: ConversationSortOrder,
     generating: Boolean,
     selected: Boolean,
     onClick: () -> Unit,
@@ -179,7 +186,6 @@ private fun ConversationRow(
     modifier: Modifier = Modifier,
 ) {
     var showMenu by remember { mutableStateOf(false) }
-    val assistant = settings.getAssistantById(conversation.assistantId)
     val assistantName = assistant?.name?.ifBlank { null }
         ?: stringResource(R.string.assistant_page_default_assistant)
 
@@ -234,12 +240,16 @@ private fun ConversationRow(
                 )
             },
             trailingContent = {
+                val timestamp = when (sortOrder) {
+                    ConversationSortOrder.CREATE_TIME -> conversation.createAt
+                    ConversationSortOrder.UPDATE_TIME -> conversation.updateAt
+                }
+                val timeText = remember(timestamp, conversation.isPinned) {
+                    timestamp.toConversationTime(conversation.isPinned)
+                }
                 Text(
                     // 和分组依据保持一致：按创建时间排序时显示创建时间
-                    text = when (settings.displaySetting.conversationSortOrder) {
-                        ConversationSortOrder.CREATE_TIME -> conversation.createAt
-                        ConversationSortOrder.UPDATE_TIME -> conversation.updateAt
-                    }.toConversationTime(conversation.isPinned),
+                    text = timeText,
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -255,14 +265,16 @@ private fun ConversationRow(
             )
         }
 
-        ConversationMenu(
-            expanded = showMenu,
-            pinned = conversation.isPinned,
-            onDismiss = { showMenu = false },
-            onTogglePinned = onTogglePinned,
-            onRegenerateTitle = onRegenerateTitle,
-            onDelete = onDelete,
-        )
+        if (showMenu) {
+            ConversationMenu(
+                expanded = true,
+                pinned = conversation.isPinned,
+                onDismiss = { showMenu = false },
+                onTogglePinned = onTogglePinned,
+                onRegenerateTitle = onRegenerateTitle,
+                onDelete = onDelete,
+            )
+        }
     }
 }
 
@@ -352,6 +364,23 @@ private fun EmptyConversations(contentPadding: PaddingValues) {
     }
 }
 
+@Volatile
+private var cachedShortTimeLocale: Locale? = null
+@Volatile
+private var cachedShortTimeFormatter: DateTimeFormatter? = null
+
+private fun shortTimeFormatter(): DateTimeFormatter {
+    val locale = Locale.getDefault()
+    val cached = cachedShortTimeFormatter
+    if (cached != null && cachedShortTimeLocale == locale) {
+        return cached
+    }
+    return DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).withLocale(locale).also {
+        cachedShortTimeLocale = locale
+        cachedShortTimeFormatter = it
+    }
+}
+
 // 日期分组里日期已经在标题上了，行尾只显示时间；置顶分组不按日期分，不是今天的显示日期
 private fun Instant.toConversationTime(pinned: Boolean): String {
     val dateTime = atZone(ZoneId.systemDefault())
@@ -360,6 +389,6 @@ private fun Instant.toConversationTime(pinned: Boolean): String {
     return if (pinned && date != today) {
         date.toLocalString(includeYear = date.year != today.year)
     } else {
-        DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).withLocale(Locale.getDefault()).format(dateTime)
+        shortTimeFormatter().format(dateTime)
     }
 }

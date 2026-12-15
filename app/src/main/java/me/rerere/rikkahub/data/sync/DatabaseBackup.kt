@@ -29,7 +29,7 @@ internal object DatabaseBackup {
             context,
             SQLiteDatabaseConfiguration(databaseFile.absolutePath, SQLiteDatabase.OPEN_READONLY)
         )
-        SQLiteDatabase.openDatabase(configuration, null) {
+        SQLiteDatabase.openDatabase(configuration, SQLiteConfiguration.cursorFactory()) {
             error("Database is corrupt")
         }.use { database ->
             database.execSQL("VACUUM main INTO ?", arrayOf(destination.absolutePath))
@@ -43,7 +43,7 @@ internal object DatabaseBackup {
             context,
             SQLiteDatabaseConfiguration(databaseFile.absolutePath, SQLiteDatabase.OPEN_READWRITE)
         )
-        SQLiteDatabase.openDatabase(configuration, null) {
+        SQLiteDatabase.openDatabase(configuration, SQLiteConfiguration.cursorFactory()) {
             error("Backup database is corrupt")
         }.use { database ->
             checkpoint(database)

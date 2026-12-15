@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.ui.pages.chat
 
+import android.os.Process
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -74,6 +75,7 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.provider.Model
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.BuildConfig
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.ArrowDown01
 import me.rerere.hugeicons.stroke.ArrowUp01
@@ -387,6 +389,7 @@ internal fun ChatListPreview(
         compactMapMode -> 16.dp
         else -> 32.dp
     }
+    val useOffscreenFadingEdge = remember { Process.is64Bit() && BuildConfig.SCALE_FACTOR >= 0.99f }
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
@@ -397,8 +400,20 @@ internal fun ChatListPreview(
             verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier
                 .fillMaxSize()
-                .topFadingEdge(listTop)
-                .hazeSource(state = hazeState),
+                .then(
+                    if (useOffscreenFadingEdge) {
+                        Modifier.topFadingEdge(listTop)
+                    } else {
+                        Modifier
+                    }
+                )
+                .then(
+                    if (settings.displaySetting.enableBlurEffect) {
+                        Modifier.hazeSource(state = hazeState)
+                    } else {
+                        Modifier
+                    }
+                ),
         ) {
             if (loaded && filteredRows.isEmpty()) {
                 item(key = PreviewEmptyKey) {

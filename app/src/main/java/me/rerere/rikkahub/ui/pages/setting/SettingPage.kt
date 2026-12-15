@@ -461,10 +461,11 @@ private fun QuickSyncCard(
     val realtimeConnected by vm.realtimeSyncConnected.collectAsStateWithLifecycle()
     val syncStatusMessage by vm.syncStatusMessage.collectAsStateWithLifecycle()
     val syncErrorMessage by vm.syncErrorMessage.collectAsStateWithLifecycle()
-    val unresolvedConflictCount by vm.unresolvedSyncConflictCount.collectAsStateWithLifecycle()
-    val pendingFileCount by vm.pendingSyncFileCount.collectAsStateWithLifecycle()
-    val outboxCount by vm.outboxSyncCount.collectAsStateWithLifecycle()
-    val currentRevision by vm.currentSyncRevision.collectAsStateWithLifecycle()
+    val syncDashboardStats by vm.syncDashboardStats.collectAsStateWithLifecycle()
+    val unresolvedConflictCount = syncDashboardStats.unresolvedConflictCount
+    val pendingFileCount = syncDashboardStats.pendingFileCount
+    val outboxCount = syncDashboardStats.outboxCount
+    val currentRevision = syncDashboardStats.currentRevision
     val toaster = LocalToaster.current
 
     val isConfigured = syncConfig.serverUrl.isNotBlank() && syncConfig.authToken.isNotBlank()

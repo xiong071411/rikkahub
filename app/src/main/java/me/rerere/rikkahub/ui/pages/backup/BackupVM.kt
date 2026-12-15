@@ -23,6 +23,7 @@ import me.rerere.rikkahub.data.sync.S3BackupItem
 import me.rerere.rikkahub.data.sync.S3Sync
 import me.rerere.rikkahub.data.sync.engine.AutoSyncCoordinator
 import me.rerere.rikkahub.data.sync.engine.LocalAttachmentCleanupResult
+import me.rerere.rikkahub.data.sync.engine.SyncDashboardSnapshot
 import me.rerere.rikkahub.data.sync.engine.SyncV2InfoResponseDto
 import me.rerere.rikkahub.data.sync.importer.ChatboxImporter
 import me.rerere.rikkahub.data.sync.importer.CherryStudioProviderImporter
@@ -57,18 +58,12 @@ class BackupVM(
     val syncErrorMessage = incrementalSyncEngine.syncErrorMessage
     val syncWarnings = incrementalSyncEngine.syncWarnings
 
-    // 按需订阅（WhileSubscribed）：离开同步设置页 5 秒后自动解绑 Room 查询，降低手表与手机待机功耗
+    // 按需订阅（WhileSubscribed）：合并统计查询为单条 Flow，离开同步页 2 秒后自动解绑 Room 查询
     val unresolvedSyncConflicts = incrementalSyncEngine.observeUnresolvedConflicts()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(2_000), emptyList())
 
-    val pendingSyncFileCount = incrementalSyncEngine.observePendingFileCount()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
-
-    val outboxSyncCount = incrementalSyncEngine.observeOutboxCount()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
-
-    val currentSyncRevision = incrementalSyncEngine.observeCurrentRevision()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0L)
+    val syncDashboardStats = incrementalSyncEngine.observeDashboardStats()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(2_000), SyncDashboardSnapshot())
 
     val webDavBackupItems = MutableStateFlow<UiState<List<WebDavBackupItem>>>(UiState.Idle)
     val s3BackupItems = MutableStateFlow<UiState<List<S3BackupItem>>>(UiState.Idle)

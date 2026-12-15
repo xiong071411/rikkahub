@@ -1,5 +1,10 @@
 package me.rerere.rikkahub.ui.pages.chat
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
@@ -9,6 +14,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.uuid.Uuid
@@ -235,5 +241,121 @@ class ChatFlatListModelTest {
             compressing = false,
         )
         assertNull(emptyModel.resolveReadingProgressTarget(captured))
+    }
+
+    @Test
+    fun `incremental cache reuses unchanged prefix nodes during streaming and matches fresh build`() {
+        val nodes = buildChunkedConversationNodes()
+        val assistant = Assistant(enableMessageBlocks = true)
+        val cache = ChatFlatListCache()
+        val streamingNodeId = Uuid.parse("10000000-0000-0000-0000-000000000003")
+        val streamingMessageId = Uuid.parse("20000000-0000-0000-0000-000000000003")
+
+        val streamingNode1 = MessageNode(
+            id = streamingNodeId,
+            messages = listOf(
+                UIMessage(
+                    id = streamingMessageId,
+                    role = MessageRole.ASSISTANT,
+                    parts = listOf(UIMessagePart.Text("正在生成第一段")),
+                )
+            ),
+        )
+        val firstCached = ChatFlatListModel.build(
+            nodes = nodes + streamingNode1,
+            assistant = assistant,
+            loading = true,
+            compressing = false,
+            cache = cache,
+        )
+
+        val streamingNode2 = MessageNode(
+            id = streamingNodeId,
+            messages = listOf(
+                UIMessage(
+                    id = streamingMessageId,
+                    role = MessageRole.ASSISTANT,
+                    parts = listOf(UIMessagePart.Text("正在生成第一段，追加更多流式内容")),
+                )
+            ),
+        )
+        val secondCached = ChatFlatListModel.build(
+            nodes = nodes + streamingNode2,
+            assistant = assistant,
+            loading = true,
+            compressing = false,
+            cache = cache,
+        )
+        val secondFresh = ChatFlatListModel.build(
+            nodes = nodes + streamingNode2,
+            assistant = assistant,
+            loading = true,
+            compressing = false,
+        )
+
+        assertEquals(secondFresh, secondCached)
+        // 未变更的前置节点应复用完全相同的 ChatFlatItem 实例引用
+        val prefixCount = secondCached.nodeFirstFlatIndex[streamingNodeId]!!
+        assertTrue(prefixCount > 2)
+        for (i in 0 until prefixCount) {
+            assertSame("prefix item $i should be reused from cache", firstCached.items[i], secondCached.items[i])
+        }
+
+        // 折叠状态变更时自动失效并得到与全量构建一致的结果
+        val firstSlice = secondCached.items.filterIsInstance<ChatFlatItem.MessageBlockSlice>().first()
+        val collapsedCached = ChatFlatListModel.build(
+            nodes = nodes + streamingNode2,
+            assistant = assistant,
+            loading = true,
+            compressing = false,
+            collapsedBlockKeys = setOf(firstSlice.blockCollapseKey),
+            cache = cache,
+        )
+        val collapsedFresh = ChatFlatListModel.build(
+            nodes = nodes + streamingNode2,
+            assistant = assistant,
+            loading = true,
+            compressing = false,
+            collapsedBlockKeys = setOf(firstSlice.blockCollapseKey),
+        )
+        assertEquals(collapsedFresh, collapsedCached)
+    }
+
+    @Test
+    fun `throttleLatestWhile coalesces burst stream updates and never drops final value`() = runTest {
+        var generating = true
+        val upstream = MutableStateFlow("chunk-0")
+        val collected = mutableListOf<String>()
+        val job = launch {
+            upstream.throttleLatestWhile(intervalMs = 64L) { generating }.collect {
+                collected.add(it)
+            }
+        }
+
+        runCurrent()
+        assertEquals(listOf("chunk-0"), collected)
+
+        // 窗口内高频连发 10 个 token，应被合并为窗口结束后仅发射最新末值
+        for (i in 1..10) {
+            upstream.value = "chunk-$i"
+        }
+        runCurrent()
+        assertEquals(listOf("chunk-0"), collected)
+
+        advanceTimeBy(64L)
+        runCurrent()
+        assertEquals(listOf("chunk-0", "chunk-10"), collected)
+
+        // 非生成态立即直通，不做任何延迟
+        generating = false
+        advanceTimeBy(64L)
+        runCurrent()
+        upstream.value = "manual-edit-1"
+        runCurrent()
+        upstream.value = "manual-edit-2"
+        runCurrent()
+        assertEquals(listOf("chunk-0", "chunk-10", "manual-edit-1", "manual-edit-2"), collected)
+
+        job.cancel()
     }
 }

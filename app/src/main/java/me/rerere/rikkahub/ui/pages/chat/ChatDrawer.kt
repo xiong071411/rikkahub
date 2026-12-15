@@ -110,7 +110,7 @@ fun ChatDrawerContent(
     navController: Navigator,
     vm: ChatVM,
     settings: Settings,
-    current: Conversation,
+    currentId: Uuid,
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -313,7 +313,7 @@ fun ChatDrawerContent(
             }
 
             ConversationList(
-                current = current,
+                currentId = currentId,
                 conversations = conversations,
                 conversationJobs = conversationJobs.keys,
                 listState = conversationListState,
@@ -331,7 +331,7 @@ fun ChatDrawerContent(
                     scope.launch {
                         vm.deleteConversation(it).join()
                         conversations.refresh()
-                        if (it.id == current.id) {
+                        if (it.id == currentId) {
                             navigateToChatPage(navController)
                         }
                     }

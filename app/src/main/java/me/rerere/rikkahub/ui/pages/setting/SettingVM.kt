@@ -11,6 +11,7 @@ import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.sync.engine.AutoSyncCoordinator
 import me.rerere.rikkahub.data.sync.engine.IncrementalSyncEngine
+import me.rerere.rikkahub.data.sync.engine.SyncDashboardSnapshot
 import me.rerere.rikkahub.data.sync.engine.SyncSummary
 
 class SettingVM(
@@ -38,18 +39,9 @@ class SettingVM(
     val syncStatusMessage: StateFlow<String> = incrementalSyncEngine.syncStatusMessage
     val syncErrorMessage: StateFlow<String?> = incrementalSyncEngine.syncErrorMessage
 
-    // 按需订阅（WhileSubscribed）：离开设置页 5 秒后自动解绑 Room 查询，兼顾手表与手机待机功耗
-    val unresolvedSyncConflictCount: StateFlow<Int> = incrementalSyncEngine.observeUnresolvedConflictCount()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
-
-    val pendingSyncFileCount: StateFlow<Int> = incrementalSyncEngine.observePendingFileCount()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
-
-    val outboxSyncCount: StateFlow<Int> = incrementalSyncEngine.observeOutboxCount()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
-
-    val currentSyncRevision: StateFlow<Long> = incrementalSyncEngine.observeCurrentRevision()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0L)
+    // 合并为单条按需 Room Flow（WhileSubscribed），离开设置页 2 秒后解绑，避免 4 条并发查询争抢 32 位游标内存
+    val syncDashboardStats: StateFlow<SyncDashboardSnapshot> = incrementalSyncEngine.observeDashboardStats()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(2_000), SyncDashboardSnapshot())
 
     fun triggerIncrementalSync(
         onComplete: ((Result<SyncSummary>) -> Unit)? = null,

@@ -338,14 +338,18 @@ internal fun MessagePartsBlock(
             }
         }
     }
-    LaunchedEffect(settings.displaySetting) {
-        snapshotFlow { partsState }
-            .debounce(50.milliseconds)
-            .collect { parts ->
-                if (parts.isNotEmpty() && loading && settings.displaySetting.enableMessageGenerationHapticEffect) {
-                    hapticFeedback.performHapticFeedback(HapticFeedbackType.KeyboardTap)
+    // 仅在正在生成且明确开启流式震动时才挂载防抖协程，避免每条历史消息都在列表里挂一个常驻 LaunchedEffect + snapshotFlow
+    val enableGenerationHaptic = loading && settings.displaySetting.enableMessageGenerationHapticEffect
+    if (enableGenerationHaptic) {
+        LaunchedEffect(Unit) {
+            snapshotFlow { partsState }
+                .debounce(50.milliseconds)
+                .collect { currentParts ->
+                    if (currentParts.isNotEmpty()) {
+                        hapticFeedback.performHapticFeedback(HapticFeedbackType.KeyboardTap)
+                    }
                 }
-            }
+        }
     }
 
     // Render parts in original order (group thinking/tool as chain-of-thought)

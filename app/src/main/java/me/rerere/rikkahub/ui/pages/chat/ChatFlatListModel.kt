@@ -108,6 +108,29 @@ data class MessageBlockNavEntry(
 )
 
 /**
+ * 节点级增量拍平缓存：流式输出仅变更末尾节点时，前面所有未变节点按 `===` 指针命中缓存直接复用，
+ * 将主线程 `ChatFlatListModel.build` 开销从 O(全会话消息数) 降至 O(1)。
+ */
+class ChatFlatListCache {
+    internal data class CachedNodeEntry(
+        val node: MessageNode,
+        val nodeIndex: Int,
+        val isNodeLoading: Boolean,
+        val startFlatIndex: Int,
+        val items: List<ChatFlatItem>,
+        val navEntries: List<MessageBlockNavEntry>?,
+    )
+
+    internal var lastAssistant: Assistant? = null
+    internal var lastCollapsedBlockKeys: Set<String> = emptySet()
+    internal val entries = HashMap<Uuid, CachedNodeEntry>()
+
+    internal fun clear() {
+        entries.clear()
+    }
+}
+
+/**
  * 聊天列表的单一索引事实源：把 [MessageNode] 索引与拍平后的 LazyColumn 索引严格解耦。
  */
 data class ChatFlatListModel(
@@ -259,6 +282,7 @@ data class ChatFlatListModel(
 
         /**
          * 将会话的 [MessageNode] 列表构建为拍平模型。
+         * 传入 [cache] 时，未发生变更的前置节点会按指针命中缓存直接复用，流式输出仅重算末尾节点。
          */
         fun build(
             nodes: List<MessageNode>,
@@ -266,8 +290,18 @@ data class ChatFlatListModel(
             loading: Boolean,
             compressing: Boolean,
             collapsedBlockKeys: Set<String> = emptySet(),
+            cache: ChatFlatListCache? = null,
         ): ChatFlatListModel {
-            if (nodes.isEmpty()) return Empty
+            if (nodes.isEmpty()) {
+                cache?.clear()
+                return Empty
+            }
+
+            if (cache != null && (cache.lastAssistant != assistant || cache.lastCollapsedBlockKeys != collapsedBlockKeys)) {
+                cache.clear()
+                cache.lastAssistant = assistant
+                cache.lastCollapsedBlockKeys = collapsedBlockKeys
+            }
 
             val items = ArrayList<ChatFlatItem>(nodes.size + 8)
             val nodeFirst = HashMap<Uuid, Int>(nodes.size)
@@ -280,23 +314,49 @@ data class ChatFlatListModel(
             nodes.forEachIndexed { nodeIndex, node ->
                 val message = node.messages.getOrNull(node.selectIndex) ?: node.messages.firstOrNull() ?: return@forEachIndexed
                 val isNodeLoading = loading && !compressing && nodeIndex == lastNodeIndex
-
                 val startFlatIndex = items.size
-                val flattened = tryFlattenAssistantMessage(
-                    nodeIndex = nodeIndex,
-                    node = node,
-                    message = message,
-                    assistant = assistant,
-                    allowAutoFallback = allowAutoFallback,
-                    isNodeLoading = isNodeLoading,
-                    collapsedBlockKeys = collapsedBlockKeys,
-                    itemsOut = items,
-                )
 
-                if (flattened == null) {
-                    items.add(ChatFlatItem.WholeMessage(nodeIndex, node, message))
-                } else if (flattened.isNotEmpty()) {
-                    blocksByNode[node.id] = flattened
+                val cached = cache?.entries?.get(node.id)
+                if (
+                    cached != null &&
+                    cached.node === node &&
+                    cached.nodeIndex == nodeIndex &&
+                    cached.isNodeLoading == isNodeLoading &&
+                    cached.startFlatIndex == startFlatIndex
+                ) {
+                    items.addAll(cached.items)
+                    if (!cached.navEntries.isNullOrEmpty()) {
+                        blocksByNode[node.id] = cached.navEntries
+                    }
+                } else {
+                    val flattened = tryFlattenAssistantMessage(
+                        nodeIndex = nodeIndex,
+                        node = node,
+                        message = message,
+                        assistant = assistant,
+                        allowAutoFallback = allowAutoFallback,
+                        isNodeLoading = isNodeLoading,
+                        collapsedBlockKeys = collapsedBlockKeys,
+                        itemsOut = items,
+                    )
+
+                    if (flattened == null) {
+                        items.add(ChatFlatItem.WholeMessage(nodeIndex, node, message))
+                    } else if (flattened.isNotEmpty()) {
+                        blocksByNode[node.id] = flattened
+                    }
+
+                    if (cache != null) {
+                        val producedItems = ArrayList(items.subList(startFlatIndex, items.size))
+                        cache.entries[node.id] = ChatFlatListCache.CachedNodeEntry(
+                            node = node,
+                            nodeIndex = nodeIndex,
+                            isNodeLoading = isNodeLoading,
+                            startFlatIndex = startFlatIndex,
+                            items = producedItems,
+                            navEntries = flattened?.takeIf { it.isNotEmpty() },
+                        )
+                    }
                 }
 
                 val endFlatIndex = items.lastIndex
@@ -307,6 +367,10 @@ data class ChatFlatListModel(
                         anchors.add(flatIdx)
                     }
                 }
+            }
+
+            if (cache != null && cache.entries.size > nodes.size + 16) {
+                cache.entries.keys.retainAll(nodeFirst.keys)
             }
 
             return ChatFlatListModel(

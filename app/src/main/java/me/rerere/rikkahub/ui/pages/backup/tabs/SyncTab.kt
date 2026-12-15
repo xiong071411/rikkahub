@@ -128,9 +128,10 @@ fun SyncTab(
     val syncErrorMessage by vm.syncErrorMessage.collectAsStateWithLifecycle()
     val syncWarnings by vm.syncWarnings.collectAsStateWithLifecycle()
     val unresolvedConflicts by vm.unresolvedSyncConflicts.collectAsStateWithLifecycle()
-    val pendingFileCount by vm.pendingSyncFileCount.collectAsStateWithLifecycle()
-    val outboxCount by vm.outboxSyncCount.collectAsStateWithLifecycle()
-    val currentRevision by vm.currentSyncRevision.collectAsStateWithLifecycle()
+    val syncDashboardStats by vm.syncDashboardStats.collectAsStateWithLifecycle()
+    val pendingFileCount = syncDashboardStats.pendingFileCount
+    val outboxCount = syncDashboardStats.outboxCount
+    val currentRevision = syncDashboardStats.currentRevision
 
     val toaster = LocalToaster.current
     val context = LocalContext.current

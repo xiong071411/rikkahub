@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
+import android.os.Process
 import android.util.Log
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
@@ -13,6 +14,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -61,6 +63,7 @@ import coil3.ImageLoader
 import coil3.compose.setSingletonImageLoaderFactory
 import coil3.gif.AnimatedImageDecoder
 import coil3.gif.GifDecoder
+import coil3.memory.MemoryCache
 import coil3.network.cachecontrol.CacheControlCacheStrategy
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.crossfade
@@ -272,8 +275,19 @@ class RouteActivity : ComponentActivity() {
             CompositionLocalProvider(LocalDensity provides effectiveDensity) {
                 RikkahubTheme {
                     setSingletonImageLoaderFactory { context ->
+                        val is64Bit = Process.is64Bit()
                         ImageLoader.Builder(context)
-                            .crossfade(true)
+                            .crossfade(is64Bit)
+                            .apply {
+                                // 32 位进程叠加 largeHeap 时限制图片内存缓存为 24MB，防止大位图挤占 32 位地址空间与加剧 GC
+                                if (!is64Bit) {
+                                    memoryCache {
+                                        MemoryCache.Builder()
+                                            .maxSizeBytes(24L * 1024L * 1024L)
+                                            .build()
+                                    }
+                                }
+                            }
                             .components {
                                 add(
                                     OkHttpNetworkFetcherFactory(
@@ -425,6 +439,7 @@ class RouteActivity : ComponentActivity() {
                         .semantics { testTagsAsResourceId = true }
                         .background(MaterialTheme.colorScheme.background)
                 ) {
+                    val useLightNavTransitions = remember { !Process.is64Bit() || SCALE_FACTOR < 0.99f }
                     NavDisplay(
                         backStack = backStack,
                         entryDecorators = listOf(
@@ -436,19 +451,31 @@ class RouteActivity : ComponentActivity() {
                         // 同一帧内连续两次返回时 NavDisplay 的返回状态还没更新，会多回调一次，不加判断会把栈弹空
                         onBack = { if (backStack.size > 1) backStack.removeLastOrNull() },
                         transitionSpec = {
-                            if (backStack.size == 1) fadeIn() togetherWith fadeOut()
-                            else {
+                            if (backStack.size == 1) {
+                                fadeIn() togetherWith fadeOut()
+                            } else if (useLightNavTransitions) {
+                                // 32 位/手表 50% 缩放变体避免全屏硬件层 scale(0.7f) 缩放合成，改用轻量快速淡入淡出
+                                fadeIn(tween(140)) togetherWith fadeOut(tween(110))
+                            } else {
                                 slideInHorizontally { it } togetherWith
                                     slideOutHorizontally { -it / 2 } + scaleOut(targetScale = 0.7f) + fadeOut()
                             }
                         },
                         popTransitionSpec = {
-                            slideInHorizontally { -it / 2 } + scaleIn(initialScale = 0.7f) + fadeIn() togetherWith
-                                slideOutHorizontally { it }
+                            if (useLightNavTransitions) {
+                                fadeIn(tween(120)) togetherWith fadeOut(tween(110))
+                            } else {
+                                slideInHorizontally { -it / 2 } + scaleIn(initialScale = 0.7f) + fadeIn() togetherWith
+                                    slideOutHorizontally { it }
+                            }
                         },
                         predictivePopTransitionSpec = {
-                            slideInHorizontally { -it / 2 } + scaleIn(initialScale = 0.7f) + fadeIn() togetherWith
-                                slideOutHorizontally { it }
+                            if (useLightNavTransitions) {
+                                fadeIn(tween(120)) togetherWith fadeOut(tween(110))
+                            } else {
+                                slideInHorizontally { -it / 2 } + scaleIn(initialScale = 0.7f) + fadeIn() togetherWith
+                                    slideOutHorizontally { it }
+                            }
                         },
                         entryProvider = entryProvider {
                             entry<Screen.Chat>(

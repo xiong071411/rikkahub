@@ -1083,6 +1083,18 @@ private class FakeSyncV2Dao : SyncV2Dao {
     private val fileQueueFlow = MutableStateFlow<List<SyncFileQueueEntity>>(emptyList())
     private var nextOutboxId = 1L
 
+    override fun observeDashboardStats(
+        cursorKey: String,
+    ): Flow<me.rerere.rikkahub.data.db.dao.SyncDashboardStatsRow> =
+        kotlinx.coroutines.flow.combine(conflictsFlow, fileQueueFlow, outboxFlow, metaMap) { conflicts, files, outbox, meta ->
+            me.rerere.rikkahub.data.db.dao.SyncDashboardStatsRow(
+                unresolvedConflictCount = conflicts.count { !it.resolved },
+                pendingFileCount = files.size,
+                outboxCount = outbox.size,
+                currentRevisionRaw = meta[cursorKey],
+            )
+        }
+
     override suspend fun getMetaValue(key: String): String? = metaMap.value[key]
     override fun observeMetaValue(key: String): Flow<String?> = metaMap.map { it[key] }
     override suspend fun upsertMeta(meta: SyncMetaEntity) {
