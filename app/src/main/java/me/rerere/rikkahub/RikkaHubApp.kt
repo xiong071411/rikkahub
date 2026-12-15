@@ -127,8 +127,9 @@ class RikkaHubApp : Application() {
         // Start WebServer if enabled in settings
         startWebServerIfEnabled()
 
-        // 注册记忆整理生命周期监听与全自动同步（均已做错峰延迟，避免首帧争抢数据库）
+        // 注册记忆整理生命周期监听、按需附件拉取生命周期清理与全自动同步（均已做错峰延迟，避免首帧争抢数据库）
         registerMemoryConsolidationLifecycle()
+        startAttachmentHydrationLifecycle()
         startAutoSync()
 
         // 数据库相关的启动维护任务串行错峰执行，防止 32 位手表冷启动首屏 Paging 与多个后台 DB 任务并发分配 CursorWindow OOM
@@ -165,6 +166,25 @@ class RikkaHubApp : Application() {
                 if (event == Lifecycle.Event.ON_STOP) get<MemoryConsolidationScheduler>().onAppHidden()
             }
         )
+    }
+
+    private fun startAttachmentHydrationLifecycle() {
+        runCatching {
+            val hydrationManager = get<me.rerere.rikkahub.data.sync.engine.AttachmentHydrationManager>()
+            // 清理上次强杀/异常退出遗留的 .sync_dl_*.tmp 未完成碎片，绝不影响正式附件
+            hydrationManager.cleanupStaleTempFilesOnStartup()
+            ProcessLifecycleOwner.get().lifecycle.addObserver(
+                LifecycleEventObserver { _, event ->
+                    when (event) {
+                        Lifecycle.Event.ON_STOP -> hydrationManager.onAppBackgrounded()
+                        Lifecycle.Event.ON_START -> hydrationManager.onAppForegrounded()
+                        else -> Unit
+                    }
+                }
+            )
+        }.onFailure {
+            Log.e(TAG, "startAttachmentHydrationLifecycle failed", it)
+        }
     }
 
     private fun startAutoSync() {

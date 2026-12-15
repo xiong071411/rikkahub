@@ -27,6 +27,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -55,6 +56,7 @@ import me.rerere.hugeicons.stroke.Refresh01
 import me.rerere.hugeicons.stroke.View
 import me.rerere.hugeicons.stroke.ViewOff
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.data.datastore.AttachmentDownloadPolicy
 import me.rerere.rikkahub.data.datastore.SyncServerConfig
 import me.rerere.rikkahub.data.db.entity.SyncConflictEntity
 import me.rerere.rikkahub.ui.components.ai.ModelField
@@ -506,15 +508,41 @@ fun SyncTab(
                     Text("基于 SHA-256 增量校验上传与原子下载附件，支持断网续传")
                 },
             )
-            switchItem(
-                checked = syncConfig.onlySyncRecentAttachments7d,
-                onCheckedChange = { enabled -> vm.updateRecentAttachmentsOnly7d(enabled) },
-                enabled = syncConfig.syncFiles,
-                headlineContent = { Text("仅在本设备同步 7 天内附件") },
-                supportingContent = {
-                    Text("超过 7 天的云端旧附件即使本机没有也不自动下载，方便随时清理本机空间；不自动清理本机缓存，头像/字体/技能不受影响，云端保留完整备份")
-                },
+            val currentAttachmentPolicy = syncConfig.effectiveAttachmentDownloadPolicy
+            val policyOptions = listOf(
+                Triple(
+                    AttachmentDownloadPolicy.ALL,
+                    "自动同步全部附件",
+                    "同步时自动下载全部云端附件；若本机曾手动清理，进入会话时仍会按需补拉",
+                ),
+                Triple(
+                    AttachmentDownloadPolicy.RECENT_7D,
+                    "仅自动同步 7 天内附件",
+                    "同步时仅自动下载 7 天内附件，7 天外旧附件点进会话时按需拉取（不自动清理本机缓存）",
+                ),
+                Triple(
+                    AttachmentDownloadPolicy.ON_DEMAND,
+                    "仅按需拉取附件",
+                    "同步时仅上传本机新附件并同步头像/字体/技能，会话图片与文档仅在点进会话且本机缺失时拉取，最省手表空间",
+                ),
             )
+            policyOptions.forEach { (policy, title, desc) ->
+                val selected = currentAttachmentPolicy == policy
+                item(
+                    onClick = if (syncConfig.syncFiles) {
+                        { vm.updateAttachmentDownloadPolicy(policy) }
+                    } else null,
+                    headlineContent = { Text(title) },
+                    supportingContent = { Text(desc) },
+                    trailingContent = {
+                        RadioButton(
+                            selected = selected,
+                            onClick = null,
+                            enabled = syncConfig.syncFiles,
+                        )
+                    },
+                )
+            }
             item(
                 onClick = if (isConfigured && !isSyncing && !isCleaningCache) {
                     { showCleanConfirmDialog = true }

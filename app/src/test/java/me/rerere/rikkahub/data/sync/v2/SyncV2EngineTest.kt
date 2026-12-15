@@ -24,6 +24,7 @@ import kotlinx.serialization.json.longOrNull
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
+import me.rerere.rikkahub.data.datastore.AttachmentDownloadPolicy
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.SyncServerConfig
 import me.rerere.rikkahub.data.db.dao.FavoriteDAO
@@ -51,6 +52,7 @@ import me.rerere.rikkahub.data.sync.engine.FilesCheckResponseDto
 import me.rerere.rikkahub.data.sync.engine.FilesMetaRequestDto
 import me.rerere.rikkahub.data.sync.engine.FilesMetaResponseDto
 import me.rerere.rikkahub.data.sync.engine.IncrementalSyncEngine
+import me.rerere.rikkahub.data.sync.engine.OnDemandDownloadResult
 import me.rerere.rikkahub.data.sync.engine.SyncConversationBridge
 import me.rerere.rikkahub.data.sync.engine.SyncV2ChangeItemDto
 import me.rerere.rikkahub.data.sync.engine.SyncV2InfoResponseDto
@@ -969,6 +971,74 @@ class SyncV2EngineTest {
         // 云端清单必须保持存活，绝不可被本机清缓存推成 delete
         assertEquals("upsert", server.entities["file_asset" to assetId]?.operation)
         assertEquals("upsert", server.entities["managed_file" to assetId]?.operation)
+    }
+
+    @Test
+    fun `on-demand attachment policy defers chat attachments during sync, hydrates on demand, and cleans orphan temps`() = runBlocking {
+        val now = System.currentTimeMillis()
+        server.files["upload/deferred_photo.png"] = "photo-bytes-123".toByteArray()
+        server.files["avatar/permanent_avatar.png"] = "avatar-bytes".toByteArray()
+
+        val conv = Conversation(
+            id = Uuid.random(),
+            assistantId = TEST_ASSISTANT_ID,
+            title = "按需附件测试对话",
+            messageNodes = listOf(
+                MessageNode(
+                    messages = listOf(
+                        UIMessage(
+                            role = MessageRole.USER,
+                            parts = listOf(
+                                UIMessagePart.Image("upload/deferred_photo.png"),
+                                UIMessagePart.Image("avatar/permanent_avatar.png"),
+                            ),
+                        )
+                    )
+                )
+            ),
+            createAt = Instant.ofEpochMilli(now),
+            updateAt = Instant.ofEpochMilli(now),
+        )
+        server.seedRemoteEntity("conversation", conv.id.toString(), "upsert", JsonInstant.encodeToString(conv))
+
+        val onDemandConfig = defaultConfig.copy(attachmentDownloadPolicy = AttachmentDownloadPolicy.ON_DEMAND)
+        val summary = engine.sync(onDemandConfig).getOrThrow()
+
+        assertEquals(1, summary.deferredOnDemandFiles)
+        assertFalse(File(filesDir, "upload/deferred_photo.png").exists())
+        assertTrue(File(filesDir, "avatar/permanent_avatar.png").isFile)
+        assertTrue(syncV2Dao.getFileQueueByDirection("download").isEmpty())
+
+        // 点进会话按需拉取：原子落盘且返回 DOWNLOADED，二次调用返回 ALREADY_EXISTS，缺失返回 NOT_FOUND
+        assertEquals(
+            OnDemandDownloadResult.DOWNLOADED,
+            engine.downloadManagedFileOnDemand(onDemandConfig, "upload/deferred_photo.png"),
+        )
+        assertArrayEquals("photo-bytes-123".toByteArray(), File(filesDir, "upload/deferred_photo.png").readBytes())
+        assertEquals(
+            OnDemandDownloadResult.ALREADY_EXISTS,
+            engine.downloadManagedFileOnDemand(onDemandConfig, "upload/deferred_photo.png"),
+        )
+        assertEquals(
+            OnDemandDownloadResult.NOT_FOUND,
+            engine.downloadManagedFileOnDemand(onDemandConfig, "upload/does_not_exist.png"),
+        )
+
+        // 模拟进程强杀遗留的 .sync_dl_*.tmp 碎片：仅清扫早于启动时间戳的遗留文件，绝不误删正式附件
+        val oldTmp = File(filesDir, "upload/.sync_dl_old_crash.tmp").apply {
+            parentFile?.mkdirs()
+            writeBytes("half".toByteArray())
+            setLastModified(now - 60_000L)
+        }
+        val freshTmp = File(filesDir, "upload/.sync_dl_fresh.tmp").apply {
+            writeBytes("active".toByteArray())
+            setLastModified(now + 60_000L)
+        }
+        val cleaned = engine.cleanupOrphanDownloadTempFiles(now)
+        assertEquals(1, cleaned)
+        assertFalse(oldTmp.exists())
+        assertTrue(freshTmp.exists())
+        assertTrue(File(filesDir, "upload/deferred_photo.png").isFile)
     }
 
     private fun sampleConversation(title: String, userText: String): Conversation = Conversation(

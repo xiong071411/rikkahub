@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.LocalTextStyle
@@ -74,6 +75,7 @@ import me.rerere.ai.ui.isEmptyUIMessage
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.File02
 import me.rerere.hugeicons.stroke.MusicNote03
+import me.rerere.hugeicons.stroke.Refresh01
 import me.rerere.hugeicons.stroke.Video01
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.ChainOfThoughtStyle
@@ -507,16 +509,20 @@ internal fun MessagePartsBlock(
                     }
 
                     is UIMessagePart.Video -> {
+                        val attachmentState = rememberManagedAttachmentUiState(part.url)
                         ChatMessageMediaTile(
                             icon = HugeIcons.Video01,
                             onClick = { context.openLocalFile(part.url) },
+                            attachmentState = attachmentState,
                         )
                     }
 
                     is UIMessagePart.Audio -> {
+                        val attachmentState = rememberManagedAttachmentUiState(part.url)
                         ChatMessageMediaTile(
                             icon = HugeIcons.MusicNote03,
                             onClick = { context.openLocalFile(part.url) },
+                            attachmentState = attachmentState,
                         )
                     }
 
@@ -543,12 +549,51 @@ internal fun MessagePartsBlock(
                     }
 
                     is UIMessagePart.Document -> {
+                        val attachmentState = rememberManagedAttachmentUiState(part.url)
+                        val isHydrating = attachmentState.status == ManagedAttachmentVisualStatus.LOADING
+                        val needRetry = attachmentState.status == ManagedAttachmentVisualStatus.RETRYABLE_ERROR ||
+                            attachmentState.status == ManagedAttachmentVisualStatus.TAP_TO_LOAD
+                        val chipText = when (attachmentState.status) {
+                            ManagedAttachmentVisualStatus.LOADING -> "加载中 · ${part.fileName}"
+                            ManagedAttachmentVisualStatus.RETRYABLE_ERROR -> "重试 · ${part.fileName}"
+                            ManagedAttachmentVisualStatus.TAP_TO_LOAD ->
+                                "${attachmentState.labelHint ?: "加载"} · ${part.fileName}"
+                            ManagedAttachmentVisualStatus.READY -> part.fileName
+                        }
                         ChatMessageFileChip(
-                            text = part.fileName,
-                            onClick = { context.openLocalFile(part.url) },
+                            text = chipText,
+                            enabled = !isHydrating,
+                            onClick = {
+                                if (needRetry) {
+                                    attachmentState.retry()
+                                } else {
+                                    context.openLocalFile(part.url)
+                                }
+                            },
                             icon = {
-                                when (part.mime) {
-                                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document" -> {
+                                when {
+                                    isHydrating -> {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp,
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
+
+                                    needRetry -> {
+                                        Icon(
+                                            imageVector = HugeIcons.Refresh01,
+                                            contentDescription = attachmentState.labelHint,
+                                            tint = if (attachmentState.status == ManagedAttachmentVisualStatus.RETRYABLE_ERROR) {
+                                                MaterialTheme.colorScheme.error
+                                            } else {
+                                                LocalContentColor.current
+                                            },
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+
+                                    part.mime == "application/vnd.openxmlformats-officedocument.wordprocessingml.document" -> {
                                         Icon(
                                             painter = painterResource(R.drawable.docx),
                                             contentDescription = null,
@@ -556,7 +601,7 @@ internal fun MessagePartsBlock(
                                         )
                                     }
 
-                                    "application/pdf" -> {
+                                    part.mime == "application/pdf" -> {
                                         Icon(
                                             painter = painterResource(R.drawable.pdf),
                                             contentDescription = null,

@@ -349,6 +349,15 @@ val dataSourceModule = module {
     }
 
     single {
+        me.rerere.rikkahub.data.sync.engine.AttachmentHydrationManager(
+            context = get(),
+            appScope = get<AppScope>(),
+            settingsStore = get(),
+            incrementalSyncEngine = get(),
+        )
+    }
+
+    single {
         S3Sync(
             backupManager = get(),
             context = get(),

@@ -241,6 +241,16 @@ data class BackupReminderConfig(
 )
 
 @Serializable
+enum class AttachmentDownloadPolicy {
+    /** 同步时自动下载全部缺失的云端附件（默认） */
+    ALL,
+    /** 仅自动下载 7 天内附件；超过 7 天不自动拉取，进入会话时按需拉取 */
+    RECENT_7D,
+    /** 同步时不自动下载会话大附件（头像/字体/技能仍自动同步），进入会话时按需拉取 */
+    ON_DEMAND,
+}
+
+@Serializable
 data class SyncServerConfig(
     val serverUrl: String = "https://sync.qingningplayer.top",
     // 安全加固：默认不内置任何硬编码令牌，必须由用户填入服务端生成的独立 RIKKA_SYNC_TOKEN
@@ -248,8 +258,19 @@ data class SyncServerConfig(
     val syncFiles: Boolean = true,
     // 所有网络环境下自动推送与前台实时拉取（填入有效 Token 后默认开启）
     val autoSyncEnabled: Boolean = true,
-    // 仅在本设备同步 7 天内附件：超过 7 天即使本机没有也不自动拉取，不自动清理本机缓存，不影响云端
+    // 兼容旧版 DataStore 字段：升级前若为 true 且尚未写入 attachmentDownloadPolicy，则自动映射为 RECENT_7D
     val onlySyncRecentAttachments7d: Boolean = false,
+    // 本机附件下载策略（仅影响当前设备下载，不影响本机新附件上传与云端备份；null 时按旧布尔字段平滑迁移）
+    val attachmentDownloadPolicy: AttachmentDownloadPolicy? = null,
     val lastSyncTime: Long = 0L,
     val deviceName: String = "",
-)
+) {
+    /** 当前生效的本机附件下载策略（平滑兼容旧版布尔配置）。 */
+    val effectiveAttachmentDownloadPolicy: AttachmentDownloadPolicy
+        get() = attachmentDownloadPolicy
+            ?: if (onlySyncRecentAttachments7d) AttachmentDownloadPolicy.RECENT_7D else AttachmentDownloadPolicy.ALL
+
+    /** 是否已配置可用的同步服务器地址与访问令牌。 */
+    val isSyncEndpointConfigured: Boolean
+        get() = serverUrl.trim().startsWith("http") && authToken.isNotBlank()
+}

@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import me.rerere.rikkahub.data.datastore.AttachmentDownloadPolicy
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.WebDavConfig
@@ -125,13 +126,24 @@ class BackupVM(
         ).getOrThrow()
     }
 
-    fun updateRecentAttachmentsOnly7d(enabled: Boolean) {
+    fun updateAttachmentDownloadPolicy(policy: AttachmentDownloadPolicy) {
         viewModelScope.launch {
+            val prevPolicy = settings.value.syncServerConfig.effectiveAttachmentDownloadPolicy
             settingsStore.update {
-                it.copy(syncServerConfig = it.syncServerConfig.copy(onlySyncRecentAttachments7d = enabled))
+                it.copy(
+                    syncServerConfig = it.syncServerConfig.copy(
+                        attachmentDownloadPolicy = policy,
+                        onlySyncRecentAttachments7d = policy == AttachmentDownloadPolicy.RECENT_7D,
+                    )
+                )
             }
-            if (!enabled) {
-                // 关闭 7 天限制时重置附件基线扫描，便于下次同步自动补拉此前跳过的旧附件
+            // 从更严格策略切到更宽松策略（如 按需 -> 近7天/全部，或 近7天 -> 全部）时，重置附件基线扫描以自动补拉
+            val broadened = when (prevPolicy) {
+                AttachmentDownloadPolicy.ON_DEMAND -> policy != AttachmentDownloadPolicy.ON_DEMAND
+                AttachmentDownloadPolicy.RECENT_7D -> policy == AttachmentDownloadPolicy.ALL
+                AttachmentDownloadPolicy.ALL -> false
+            }
+            if (broadened) {
                 incrementalSyncEngine.resetAttachmentBaselineScan()
             }
         }

@@ -108,6 +108,27 @@ class SettingsFieldsTest {
         assertEquals("changed", preferences[SettingsStore.THEME_ID])
         assertEquals("on disk", preferences[SettingsStore.TITLE_PROMPT])
     }
+
+    @Test
+    fun `sync server attachment policy smoothly migrates legacy 7d toggle`() {
+        assertEquals(
+            AttachmentDownloadPolicy.ALL,
+            SyncServerConfig(onlySyncRecentAttachments7d = false, attachmentDownloadPolicy = null)
+                .effectiveAttachmentDownloadPolicy,
+        )
+        assertEquals(
+            AttachmentDownloadPolicy.RECENT_7D,
+            SyncServerConfig(onlySyncRecentAttachments7d = true, attachmentDownloadPolicy = null)
+                .effectiveAttachmentDownloadPolicy,
+        )
+        assertEquals(
+            AttachmentDownloadPolicy.ON_DEMAND,
+            SyncServerConfig(
+                onlySyncRecentAttachments7d = false,
+                attachmentDownloadPolicy = AttachmentDownloadPolicy.ON_DEMAND,
+            ).effectiveAttachmentDownloadPolicy,
+        )
+    }
 }
 
 private fun id(n: Int) = Uuid.parse("00000000-0000-0000-0000-%012d".format(n))
@@ -176,6 +197,7 @@ private val SAMPLE = Settings(
         syncFiles = false,
         autoSyncEnabled = false,
         onlySyncRecentAttachments7d = true,
+        attachmentDownloadPolicy = AttachmentDownloadPolicy.ON_DEMAND,
         lastSyncTime = 42L,
         deviceName = "SamplePhone",
     ),

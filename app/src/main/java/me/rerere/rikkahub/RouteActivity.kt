@@ -82,6 +82,7 @@ import me.rerere.rikkahub.service.MediaCreationForegroundService
 import me.rerere.rikkahub.ui.activity.SafeModeActivity
 import me.rerere.rikkahub.ui.components.ui.TTSController
 import me.rerere.rikkahub.ui.context.LocalASRState
+import me.rerere.rikkahub.ui.context.LocalAttachmentHydrationManager
 import me.rerere.rikkahub.ui.context.LocalNavController
 import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.ui.context.LocalSharedTransitionScope
@@ -423,6 +424,7 @@ class RouteActivity : ComponentActivity() {
             }
         }
 
+        val attachmentHydrationManager: me.rerere.rikkahub.data.sync.engine.AttachmentHydrationManager = koinInject()
         SharedTransitionLayout {
             CompositionLocalProvider(
                 LocalNavController provides Navigator(backStack),
@@ -431,6 +433,7 @@ class RouteActivity : ComponentActivity() {
                 LocalToaster provides toastState,
                 LocalTTSState provides tts,
                 LocalASRState provides asr,
+                LocalAttachmentHydrationManager provides attachmentHydrationManager,
             ) {
                 TTSController()
                 Box(

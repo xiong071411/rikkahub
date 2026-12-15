@@ -26,6 +26,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.longOrNull
+import me.rerere.rikkahub.data.datastore.AttachmentDownloadPolicy
 import me.rerere.rikkahub.data.datastore.BackupReminderConfig
 import me.rerere.rikkahub.data.datastore.DEFAULT_ASSISTANT_ID
 import me.rerere.rikkahub.data.datastore.Settings
@@ -223,7 +224,7 @@ class AutoSyncCoordinator(
                         authToken = c.authToken.trim(),
                         autoSyncEnabled = c.autoSyncEnabled,
                         syncFiles = c.syncFiles,
-                        onlySyncRecentAttachments7d = c.onlySyncRecentAttachments7d,
+                        attachmentDownloadPolicy = c.effectiveAttachmentDownloadPolicy,
                     )
                 }
                 .distinctUntilChanged()
@@ -505,6 +506,6 @@ class AutoSyncCoordinator(
         val authToken: String,
         val autoSyncEnabled: Boolean,
         val syncFiles: Boolean,
-        val onlySyncRecentAttachments7d: Boolean,
+        val attachmentDownloadPolicy: AttachmentDownloadPolicy,
     )
 }

@@ -33,6 +33,7 @@ import me.rerere.ai.provider.ProviderSetting
 import me.rerere.asr.ASRProviderSetting
 import me.rerere.mediagen.provider.MediaGenerationProviderSetting
 import me.rerere.rikkahub.data.ai.mcp.McpServerConfig
+import me.rerere.rikkahub.data.datastore.AttachmentDownloadPolicy
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.SyncServerConfig
@@ -95,6 +96,7 @@ import java.nio.file.StandardCopyOption
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.time.ZoneId
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.uuid.Uuid
 
 private const val TAG = "IncrementalSyncEngine"
@@ -272,6 +274,12 @@ data class LocalAttachmentCleanupResult(
     val skippedUnverified: Int,
 )
 
+enum class OnDemandDownloadResult {
+    DOWNLOADED,
+    ALREADY_EXISTS,
+    NOT_FOUND,
+}
+
 data class SyncSummary(
     val pulledConversations: Int,
     val pushedConversations: Int,
@@ -281,6 +289,7 @@ data class SyncSummary(
     val conflictsDetected: Int = 0,
     val mergedCount: Int = 0,
     val skippedOldFiles: Int = 0,
+    val deferredOnDemandFiles: Int = 0,
     val currentRevision: Long = 0L,
     val serverTimestamp: Long,
     val warnings: List<String> = emptyList(),
@@ -449,6 +458,7 @@ class IncrementalSyncEngine(
     private val syncMutex = Mutex()
     private val backgroundJobLock = Any()
     private val fastCache = SyncLocalFastCache(database)
+    private val activeDownloadTempFiles = ConcurrentHashMap.newKeySet<String>()
 
     @Volatile
     private var activeBackgroundJob: Deferred<Result<SyncSummary>>? = null
@@ -926,7 +936,7 @@ class IncrementalSyncEngine(
                         }
                     }
 
-                    // Step 3: 附件校验、上传与原子下载（含断点重试队列 sync_file_queue 与 7 天保留窗口过滤）
+                    // Step 3: 附件校验、上传与原子下载（含断点重试队列 sync_file_queue、7 天窗口与按需拉取策略）
                     val conflictsBeforeFiles = syncV2Dao.getUnresolvedConflicts().size
                     val needFullAttachmentScan = !scannedAllLocalInThisRun &&
                         syncV2Dao.getMetaValue(META_ATTACHMENT_BASELINE_SCANNED) != "1"
@@ -935,7 +945,7 @@ class IncrementalSyncEngine(
                         token = token,
                         serverId = serverInfo.server_id,
                         syncFilesEnabled = config.syncFiles,
-                        onlySyncRecentAttachments7d = config.onlySyncRecentAttachments7d,
+                        attachmentDownloadPolicy = config.effectiveAttachmentDownloadPolicy,
                         serverSupportsFileMeta = serverInfo.supports_file_meta,
                         newlyReferencedRelPaths = referencedRemoteFiles,
                         scanAllLocalMissing = needFullAttachmentScan,
@@ -943,6 +953,7 @@ class IncrementalSyncEngine(
                     )
                     val syncedFilesCount = attachmentOutcome.syncedFiles
                     val skippedOldFilesCount = attachmentOutcome.skippedOldFiles
+                    val deferredOnDemandFilesCount = attachmentOutcome.deferredOnDemandFiles
                     syncV2Dao.upsertMeta(SyncMetaEntity(META_ATTACHMENT_BASELINE_SCANNED, "1"))
 
                     conflictsCount += (syncV2Dao.getUnresolvedConflicts().size - conflictsBeforeFiles).coerceAtLeast(0)
@@ -983,6 +994,7 @@ class IncrementalSyncEngine(
                         conflictsDetected = conflictsCount,
                         mergedCount = mergedCount,
                         skippedOldFiles = skippedOldFilesCount,
+                        deferredOnDemandFiles = deferredOnDemandFilesCount,
                         currentRevision = cursor,
                         serverTimestamp = nowTime,
                         warnings = warnings,
@@ -1146,6 +1158,7 @@ class IncrementalSyncEngine(
     private data class AttachmentSyncOutcome(
         val syncedFiles: Int,
         val skippedOldFiles: Int = 0,
+        val deferredOnDemandFiles: Int = 0,
     )
 
     /**
@@ -2639,6 +2652,74 @@ class IncrementalSyncEngine(
         }
     }
 
+    /**
+     * 按需拉取单个受管附件（独立于 syncMutex，不阻塞或被后台全量同步卡住）。
+     * 采用 `.sync_dl_<uuid>.tmp` + `fd.sync()` + 原子重命名落盘，进程强杀绝不残留半截损坏文件。
+     */
+    suspend fun downloadManagedFileOnDemand(
+        config: SyncServerConfig,
+        relPath: String,
+    ): OnDemandDownloadResult = withContext(Dispatchers.IO) {
+        require(AttachmentPathNormalizer.isManagedRelativePath(relPath)) {
+            "非法受管附件路径: $relPath"
+        }
+        val destFile = File(localFilesDir, relPath)
+        if (isManagedFileLocallyReady(relPath, destFile)) {
+            runCatching { syncV2Dao.deleteFileQueue("download", relPath) }
+            return@withContext OnDemandDownloadResult.ALREADY_EXISTS
+        }
+        val (baseUrl, token) = validateConfigOrThrow(config)
+        val downloaded = downloadFileAtomically(baseUrl, token, relPath, destFile)
+        if (downloaded) {
+            runCatching { syncV2Dao.deleteFileQueue("download", relPath) }
+            OnDemandDownloadResult.DOWNLOADED
+        } else {
+            OnDemandDownloadResult.NOT_FOUND
+        }
+    }
+
+    /**
+     * 清理上次异常退出或被系统强杀遗留的 `.sync_dl_*.tmp` 未完成下载碎片。
+     * 仅删除创建时间早于 [olderThanMs] 且不在当前活跃下载集合中的临时文件，对正在进行的下载零干扰。
+     */
+    fun cleanupOrphanDownloadTempFiles(olderThanMs: Long): Int {
+        val managedDirs = listOf(
+            FileFolders.UPLOAD,
+            FileFolders.MEDIA_CREATION,
+            "sync_blobs",
+            FileFolders.FONTS,
+            "avatar",
+            "images",
+            FileFolders.SKILLS,
+        )
+        var cleaned = 0
+        for (dirName in managedDirs) {
+            val dir = File(localFilesDir, dirName)
+            if (!dir.isDirectory) continue
+            runCatching {
+                dir.walkTopDown()
+                    .filter { it.isFile && it.name.startsWith(".sync_dl_") && it.name.endsWith(".tmp") }
+                    .forEach { file ->
+                        if (file.absolutePath in activeDownloadTempFiles) return@forEach
+                        val modified = file.lastModified()
+                        if (modified in 1L until olderThanMs && file.delete()) {
+                            cleaned++
+                        }
+                    }
+            }
+        }
+        return cleaned
+    }
+
+    private fun isManagedFileLocallyReady(relPath: String, file: File): Boolean {
+        if (!file.isFile) return false
+        return if (relPath.startsWith("sync_blobs/")) {
+            runCatching { CanonicalSyncHash.sha256File(file) == relPath.substringAfterLast('/') }.getOrDefault(false)
+        } else {
+            file.length() > 0L
+        }
+    }
+
     // ==================== 附件原子同步与断点续传 ====================
 
     private suspend fun syncAttachments(
@@ -2646,7 +2727,7 @@ class IncrementalSyncEngine(
         token: String,
         serverId: String,
         syncFilesEnabled: Boolean,
-        onlySyncRecentAttachments7d: Boolean,
+        attachmentDownloadPolicy: AttachmentDownloadPolicy,
         serverSupportsFileMeta: Boolean,
         newlyReferencedRelPaths: Set<String>,
         scanAllLocalMissing: Boolean,
@@ -2899,29 +2980,52 @@ class IncrementalSyncEngine(
             }
         }
 
-        // 3. 逐个原子下载本地缺失附件（若开启“仅保留 7 天内附件”，超过 7 天的非白名单云端旧附件跳过不拉取）
+        // 3. 逐个原子下载本地缺失附件（支持 全部自动同步 / 仅同步近7天 / 仅按需拉取 三种本机策略；头像/字体/技能始终自动同步）
         val downloadQueue = syncV2Dao.getFileQueueByDirection("download")
         val skippedOldRelPaths = HashSet<String>()
-        if (onlySyncRecentAttachments7d && serverSupportsFileMeta && downloadQueue.isNotEmpty()) {
-            val protectedBlobs = resolveProtectedPermanentBlobPaths()
-            val filterCandidates = downloadQueue
-                .map { it.relativePath }
-                .filter { AttachmentPathNormalizer.isManagedRelativePath(it) && it !in coveredTargets }
-                .filterNot { isProtectedPermanentAttachment(it, protectedBlobs) }
-                .distinct()
-            if (filterCandidates.isNotEmpty()) {
-                val cutoffMs = System.currentTimeMillis() - RECENT_ATTACHMENT_WINDOW_MS
-                val metaMap = fetchRemoteFilesMeta(baseUrl, token, filterCandidates)
-                for (rel in filterCandidates) {
-                    val meta = metaMap[rel] ?: continue
-                    if (meta.exists && meta.updated_at in 1L until cutoffMs) {
-                        skippedOldRelPaths.add(rel)
-                        syncV2Dao.deleteFileQueue("download", rel)
+        val deferredOnDemandRelPaths = HashSet<String>()
+        when (attachmentDownloadPolicy) {
+            AttachmentDownloadPolicy.ON_DEMAND -> {
+                if (downloadQueue.isNotEmpty()) {
+                    val protectedBlobs = resolveProtectedPermanentBlobPaths()
+                    for (item in downloadQueue) {
+                        val rel = item.relativePath
+                        if (!AttachmentPathNormalizer.isManagedRelativePath(rel) || rel in coveredTargets) continue
+                        if (!isProtectedPermanentAttachment(rel, protectedBlobs)) {
+                            deferredOnDemandRelPaths.add(rel)
+                            syncV2Dao.deleteFileQueue("download", rel)
+                        }
                     }
                 }
             }
+
+            AttachmentDownloadPolicy.RECENT_7D -> {
+                if (serverSupportsFileMeta && downloadQueue.isNotEmpty()) {
+                    val protectedBlobs = resolveProtectedPermanentBlobPaths()
+                    val filterCandidates = downloadQueue
+                        .map { it.relativePath }
+                        .filter { AttachmentPathNormalizer.isManagedRelativePath(it) && it !in coveredTargets }
+                        .filterNot { isProtectedPermanentAttachment(it, protectedBlobs) }
+                        .distinct()
+                    if (filterCandidates.isNotEmpty()) {
+                        val cutoffMs = System.currentTimeMillis() - RECENT_ATTACHMENT_WINDOW_MS
+                        val metaMap = fetchRemoteFilesMeta(baseUrl, token, filterCandidates)
+                        for (rel in filterCandidates) {
+                            val meta = metaMap[rel] ?: continue
+                            if (meta.exists && meta.updated_at in 1L until cutoffMs) {
+                                skippedOldRelPaths.add(rel)
+                                syncV2Dao.deleteFileQueue("download", rel)
+                            }
+                        }
+                    }
+                }
+            }
+
+            AttachmentDownloadPolicy.ALL -> Unit
         }
-        val effectiveDownloadQueue = downloadQueue.filterNot { it.relativePath in skippedOldRelPaths }
+        val effectiveDownloadQueue = downloadQueue.filterNot {
+            it.relativePath in skippedOldRelPaths || it.relativePath in deferredOnDemandRelPaths
+        }
         effectiveDownloadQueue.forEachIndexed { idx, item ->
             val relPath = item.relativePath
             if (!AttachmentPathNormalizer.isManagedRelativePath(relPath) || relPath in coveredTargets) {
@@ -2985,11 +3089,12 @@ class IncrementalSyncEngine(
         return AttachmentSyncOutcome(
             syncedFiles = syncedCount,
             skippedOldFiles = skippedOldRelPaths.size,
+            deferredOnDemandFiles = deferredOnDemandRelPaths.size,
         )
     }
 
     /**
-     * 先下载至同目录隐藏 `.tmp` 文件并刷盘 `fd.sync()`，再原子重命名为正式目标文件，防止断网留下半截损坏图片。
+     * 先下载至同目录隐藏 `.tmp` 文件并刷盘 `fd.sync()`，再原子重命名为正式目标文件，防止断网或强杀留下半截损坏图片。
      * @return true 表示成功落盘，false 表示远端返回 404（文件不存在）。
      */
     private fun downloadFileAtomically(
@@ -3001,6 +3106,7 @@ class IncrementalSyncEngine(
         val parent = destFile.parentFile ?: error("目标路径缺少父目录: $relPath")
         if (!parent.exists()) parent.mkdirs()
         val tmpFile = File(parent, ".sync_dl_${Uuid.random()}.tmp")
+        activeDownloadTempFiles.add(tmpFile.absolutePath)
 
         try {
             val req = Request.Builder()
@@ -3048,9 +3154,12 @@ class IncrementalSyncEngine(
             }
             return true
         } finally {
-            if (tmpFile.exists()) {
-                tmpFile.delete()
+            runCatching {
+                if (tmpFile.exists()) {
+                    tmpFile.delete()
+                }
             }
+            activeDownloadTempFiles.remove(tmpFile.absolutePath)
         }
     }
 

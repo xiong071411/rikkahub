@@ -114,6 +114,45 @@ object AttachmentPathNormalizer {
     }
 
     /**
+     * 解析本地受管附件相对路径（如 `upload/abc.jpg`）。
+     * 仅对本地文件 URI 或受管相对路径生效；对网络链接、`data:`、`blob:`、`content:` 或非受管路径返回 null。
+     */
+    fun resolveLocalManagedPath(url: String, localFilesDir: File? = null): String? {
+        val trimmed = url.trim()
+        if (
+            trimmed.isEmpty() ||
+            trimmed.startsWith("data:") ||
+            trimmed.startsWith("http://") ||
+            trimmed.startsWith("https://") ||
+            trimmed.startsWith("blob:") ||
+            trimmed.startsWith("content://")
+        ) {
+            return null
+        }
+        val normalized = normalizeAttachmentUrl(trimmed, localFilesDir)
+        return normalized.takeIf { isManagedRelativePath(it) }
+    }
+
+    /**
+     * 提取消息分段（含嵌套工具输出）引用的全部本地受管附件相对路径，保持出现顺序并去重。
+     */
+    fun extractManagedAttachmentPaths(parts: List<UIMessagePart>, localFilesDir: File? = null): List<String> {
+        val out = LinkedHashSet<String>()
+        fun collect(part: UIMessagePart) {
+            when (part) {
+                is UIMessagePart.Image -> resolveLocalManagedPath(part.url, localFilesDir)?.let(out::add)
+                is UIMessagePart.Document -> resolveLocalManagedPath(part.url, localFilesDir)?.let(out::add)
+                is UIMessagePart.Video -> resolveLocalManagedPath(part.url, localFilesDir)?.let(out::add)
+                is UIMessagePart.Audio -> resolveLocalManagedPath(part.url, localFilesDir)?.let(out::add)
+                is UIMessagePart.Tool -> part.output.forEach(::collect)
+                else -> Unit
+            }
+        }
+        parts.forEach(::collect)
+        return out.toList()
+    }
+
+    /**
      * 将受管相对路径（或跨包名残留的旧绝对 file:// 地址）转换为当前应用实例 `filesDir` 下的 `file://` URI。
      * 注意：此方法用于 `Conversation` / `Assistant` 等使用 `file://` URI 的模型；
      * `MediaCreation` 自身在本地即存储相对于 `filesDir` 的相对路径，应使用 [normalizeAttachmentUrl]。

@@ -58,6 +58,8 @@ import me.rerere.rikkahub.data.model.getChatModelOf
 import me.rerere.rikkahub.data.repository.MemoryRepository
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.data.repository.memoryId
+import me.rerere.rikkahub.data.sync.engine.AttachmentHydrationManager
+import me.rerere.rikkahub.data.sync.v2.AttachmentPathNormalizer
 import kotlin.time.Clock
 import kotlin.uuid.Uuid
 
@@ -92,6 +94,7 @@ class ChatRequestFactory(
     private val memoryRepository: MemoryRepository,
     templateTransformer: TemplateTransformer,
     workspaceRepository: WorkspaceRepository,
+    private val attachmentHydrationManager: AttachmentHydrationManager? = null,
 ) {
     private val inputTransformers: List<InputMessageTransformer> = listOf(
         TimeReminderTransformer,
@@ -254,6 +257,28 @@ class ChatRequestFactory(
     ): StepRequest {
         val assistant = turn.assistant
         val hiddenTools = if (historyLimitReached) conversationHistoryToolNames else emptySet()
+        val contextMessages = messages.limitContext(assistant.contextMessageLimit).withContinuationHint()
+        // 续聊发请求前兜底拉取上下文中尚未落盘的托管历史附件（图片/文档），避免按需模式下追问报缺文件
+        val hydration = attachmentHydrationManager
+        if (hydration != null && hydration.canHydrateFromCloud()) {
+            val missingContextPaths = contextMessages
+                .asSequence()
+                .flatMap { AttachmentPathNormalizer.extractManagedAttachmentPaths(it.parts, context.filesDir).asSequence() }
+                .distinct()
+                .filterNot { hydration.isLocalFileReady(it) }
+                .toList()
+            if (missingContextPaths.isNotEmpty()) {
+                val statusHint = "正在按需拉取历史附件..."
+                processingStatus.value = statusHint
+                try {
+                    hydration.ensureHydrated(missingContextPaths)
+                } finally {
+                    if (processingStatus.value == statusHint) {
+                        processingStatus.value = null
+                    }
+                }
+            }
+        }
         val requestMessages = buildList {
             val system = buildString {
                 val effectiveSystemPrompt =
@@ -304,7 +329,7 @@ class ChatRequestFactory(
             if (system.isNotBlank()) {
                 add(UIMessage.system(prompt = system).copy(isSynthetic = true))
             }
-            addAll(messages.limitContext(assistant.contextMessageLimit).withContinuationHint())
+            addAll(contextMessages)
         }.transforms(
             transformers = inputTransformers,
             context = context,

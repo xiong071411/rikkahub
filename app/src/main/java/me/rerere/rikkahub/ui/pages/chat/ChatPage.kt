@@ -40,6 +40,7 @@ import androidx.compose.material3.adaptive.currentWindowDpSize
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -86,6 +87,8 @@ import me.rerere.rikkahub.data.datastore.getSelectedASRProvider
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
+import me.rerere.rikkahub.data.sync.engine.AttachmentHydrationManager
+import me.rerere.rikkahub.data.sync.v2.AttachmentPathNormalizer
 import me.rerere.rikkahub.service.BackgroundShellStatus
 import me.rerere.rikkahub.service.ChatError
 import me.rerere.rikkahub.service.SessionActivity
@@ -200,6 +203,32 @@ fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null, as
     // 处理传入的 files 和 text 参数，和草稿的先后由 VM 决定
     LaunchedEffect(files, text) {
         vm.applyIncomingContent(files, text?.base64Decode())
+    }
+
+    // 进入会话时按从新到旧的顺序触发缺失受管附件的按需拉取；切走会话仅取消未开始排队项，放行正在下载项自然落盘
+    val attachmentHydrationManager: AttachmentHydrationManager = koinInject()
+    val appFilesDir = LocalContext.current.filesDir
+    val managedAttachmentPaths = remember(conversation.messageNodes, appFilesDir) {
+        val ordered = LinkedHashSet<String>()
+        for (i in conversation.messageNodes.lastIndex downTo 0) {
+            val parts = conversation.messageNodes[i].currentMessage.parts
+            AttachmentPathNormalizer.extractManagedAttachmentPaths(parts, appFilesDir)
+                .forEach(ordered::add)
+        }
+        ordered.toList()
+    }
+    LaunchedEffect(
+        id,
+        managedAttachmentPaths,
+        setting.syncServerConfig.syncFiles,
+        setting.syncServerConfig.isSyncEndpointConfigured,
+    ) {
+        attachmentHydrationManager.activateConversation(id, managedAttachmentPaths)
+    }
+    DisposableEffect(id) {
+        onDispose {
+            attachmentHydrationManager.deactivateConversation(id)
+        }
     }
 
     val chatListState = rememberLazyListState()
