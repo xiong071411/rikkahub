@@ -198,6 +198,9 @@ object CanonicalSyncHash {
         if ((out["enableMessageBlocks"] as? JsonPrimitive)?.booleanOrNull == false) {
             out.remove("enableMessageBlocks")
         }
+        if ((out["enableCrossAssistantSearch"] as? JsonPrimitive)?.booleanOrNull == false) {
+            out.remove("enableCrossAssistantSearch")
+        }
         val avatarObj = out["avatar"] as? JsonObject
         if (avatarObj != null && "url" in avatarObj) {
             val urlPrim = avatarObj["url"] as? JsonPrimitive

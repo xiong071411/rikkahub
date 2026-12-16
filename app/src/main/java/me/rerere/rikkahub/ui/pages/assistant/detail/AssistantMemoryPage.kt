@@ -287,6 +287,18 @@ private fun MemorySettingsTab(
                 supportingContent = { Text(stringResource(R.string.assistant_page_recent_chats_desc)) },
                 headlineContent = { Text(stringResource(R.string.assistant_page_recent_chats)) },
             )
+            switchItem(
+                checked = assistant.enableCrossAssistantSearch,
+                onCheckedChange = {
+                    onUpdateAssistant(
+                        assistant.copy(
+                            enableCrossAssistantSearch = it
+                        )
+                    )
+                },
+                supportingContent = { Text(stringResource(R.string.assistant_page_cross_assistant_search_desc)) },
+                headlineContent = { Text(stringResource(R.string.assistant_page_cross_assistant_search)) },
+            )
         }
 
         CardGroup {

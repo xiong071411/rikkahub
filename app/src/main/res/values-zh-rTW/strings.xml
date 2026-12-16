@@ -1610,6 +1610,8 @@
   <string name="assistant_page_memory_auto_dream_desc">對話暫停後，在背景將對話轉為記憶。關閉時，只有在你點選「立即做夢」時才會執行此操作</string>
   <string name="assistant_page_memory_learning_mode">學習模式</string>
   <string name="assistant_page_memory_learning_mode_desc">結合助手輸出與使用者輸入整理薄弱知識點與錯因，且不截斷助手長回覆</string>
+  <string name="assistant_page_cross_assistant_search">檢索所有助手的記憶與會話</string>
+  <string name="assistant_page_cross_assistant_search_desc">開啟後，允許模型跨助手搜尋並讀取所有助手的記憶檔案與歷史聊天記錄（對其他助手記憶僅唯讀）</string>
   <string name="chat_message_usage_title">用量</string>
   <string name="chat_message_usage_steps">%1$d 個步驟</string>
   <string name="chat_message_usage_context_short">%1$s 上下文</string>

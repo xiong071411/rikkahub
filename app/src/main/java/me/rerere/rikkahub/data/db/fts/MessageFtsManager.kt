@@ -20,6 +20,7 @@ data class MessageSearchResult(
     val createAt: Instant,
     val updateAt: Instant,
     val snippet: String,
+    val assistantId: String = "",
 )
 
 enum class MessageSearchSort(val orderBy: String) {
@@ -163,7 +164,8 @@ class MessageFtsManager(private val database: AppDatabase) {
             """
             SELECT message_fts.node_id, message_fts.message_id, message_fts.conversation_id,
                    conversation.title, conversation.create_at, conversation.update_at,
-                   simple_snippet(message_fts, 0, '[', ']', '...', 30) AS snippet
+                   simple_snippet(message_fts, 0, '[', ']', '...', 30) AS snippet,
+                   conversation.assistant_id
             FROM message_fts
             JOIN conversationentity AS conversation ON conversation.id = message_fts.conversation_id
             WHERE message_fts.text MATCH ?
@@ -188,6 +190,7 @@ class MessageFtsManager(private val database: AppDatabase) {
                         createAt = Instant.ofEpochMilli(it.getLong(4)),
                         updateAt = Instant.ofEpochMilli(it.getLong(5)),
                         snippet = it.getString(6),
+                        assistantId = it.getString(7),
                     )
                 )
             }

@@ -19,6 +19,7 @@ import org.junit.Test
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import kotlin.uuid.Uuid
 
 class ConversationToolsTest {
     @Test
@@ -151,6 +152,67 @@ class ConversationToolsTest {
         assertTrue(replay.last().isSynthetic)
         assertTrue(replay.last().toText().contains("Relevant excerpt"))
         assertFalse(replay.last().toText().contains("Legacy result"))
+    }
+
+    @Test
+    fun `cross-assistant search attaches assistant metadata and validates optional assistant_id filter`() = runTest {
+        val tutorId = Uuid.parse("10000000-0000-0000-0000-000000000010")
+        var capturedFilter: Uuid? = null
+        val search = conversationSearchTool(
+            crossAssistant = true,
+            assistantNameById = mapOf(tutorId.toString() to "全科辅导助手"),
+        ) { _, assistantId, _, _ ->
+            capturedFilter = assistantId
+            listOf(
+                MessageSearchResult(
+                    nodeId = "node-1",
+                    messageId = "msg-1",
+                    conversationId = "conv-1",
+                    title = "物理错题分析",
+                    createAt = Instant.parse("2026-12-16T08:00:00Z"),
+                    updateAt = Instant.parse("2026-12-16T09:00:00Z"),
+                    snippet = "[电磁感应] 法拉第定律",
+                    assistantId = tutorId.toString(),
+                )
+            )
+        }
+
+        val allRes = Json.parseToJsonElement(search.execute(searchArgs("电磁感应")).text()).jsonArray.single().jsonObject
+        assertEquals(null, capturedFilter)
+        assertEquals(tutorId.toString(), allRes["assistant_id"]?.jsonPrimitive?.content)
+        assertEquals("全科辅导助手", allRes["assistant_name"]?.jsonPrimitive?.content)
+
+        search.execute(buildJsonObject {
+            put("query", "电磁感应")
+            put("assistant_id", tutorId.toString())
+        })
+        assertEquals(tutorId, capturedFilter)
+
+        val invalid = Json.parseToJsonElement(search.execute(buildJsonObject {
+            put("query", "电磁感应")
+            put("assistant_id", "not-a-uuid")
+        }).text()).jsonObject
+        assertTrue(invalid.containsKey("error"))
+    }
+
+    @Test
+    fun `history budget distinguishes same query scoped to different assistants`() = runTest {
+        var calls = 0
+        val budget = ConversationHistoryBudget(emptyList(), contextLength = 100_000)
+        val search = budget.wrap(Tool(name = "conversation_search", description = "") {
+            calls++
+            listOf(UIMessagePart.Text("[]"))
+        })
+
+        assertEquals("[]", search.execute(searchArgs("电磁感应")).text())
+        assertEquals(
+            "[]",
+            search.execute(buildJsonObject {
+                put("query", "电磁感应")
+                put("assistant_id", "10000000-0000-0000-0000-000000000010")
+            }).text(),
+        )
+        assertEquals(2, calls)
     }
 
     private fun searchCall(index: Int, query: String, output: String) = UIMessagePart.Tool(

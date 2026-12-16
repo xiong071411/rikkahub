@@ -58,15 +58,33 @@ class ChatToolFactory(
         val workspaceTools =
             createWorkspaceToolsIfReady(assistant.workspaceId?.toString(), workspaceCwd, conversationId)
         val tools = buildList {
-            if (assistant.enableMemory) {
-                addAll(buildMemoryTools(memoryRepository, assistant.memoryId))
+            if (assistant.enableMemory || assistant.enableCrossAssistantSearch) {
+                addAll(
+                    buildMemoryTools(
+                        repository = memoryRepository,
+                        assistantId = assistant.memoryId,
+                        crossAssistantScope = if (assistant.enableCrossAssistantSearch) {
+                            CrossAssistantMemoryScope(assistants = settings.assistants)
+                        } else {
+                            null
+                        },
+                        readOnly = !assistant.enableMemory,
+                    )
+                )
             }
             if (shouldUseExternalWebSearch(assistant, model)) {
                 addAll(createSearchTools(settings))
             }
             addAll(localTools.getTools(assistant.localTools))
-            if (assistant.enableRecentChatsReference) {
-                addAll(createConversationTools(conversationRepository, historyAssistantId, conversationId))
+            if (assistant.enableRecentChatsReference || assistant.enableCrossAssistantSearch) {
+                addAll(
+                    createConversationTools(
+                        conversationRepo = conversationRepository,
+                        assistantId = historyAssistantId,
+                        conversationId = conversationId,
+                        allAssistants = if (assistant.enableCrossAssistantSearch) settings.assistants else null,
+                    )
+                )
             }
             addAll(workspaceTools)
             if (assistant.enabledSkills.isNotEmpty()) {

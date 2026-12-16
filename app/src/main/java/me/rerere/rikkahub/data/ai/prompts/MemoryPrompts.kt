@@ -1,7 +1,9 @@
 package me.rerere.rikkahub.data.ai.prompts
 
+import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.MemoryFile
 import me.rerere.rikkahub.data.repository.MemoryRepository
+import me.rerere.rikkahub.data.repository.memoryId
 import java.time.Instant
 import java.time.ZoneId
 
@@ -326,6 +328,32 @@ internal fun buildMemoryPrompt(
     appendLine("</memory_system>")
     appendLine()
     append(if (compactPrompt) MEMORY_FORMAT_PROMPT_COMPACT else MEMORY_FORMAT_PROMPT)
+}
+
+/** 跨助手记忆与历史会话检索提示：仅注入紧凑的助手清单与工具用法，不静态展开其他助手文件内容以保持缓存命中。 */
+internal fun buildCrossAssistantRetrievalPrompt(
+    currentAssistant: Assistant,
+    allAssistants: List<Assistant>,
+): String = buildString {
+    appendLine("<cross_assistant_retrieval>")
+    appendLine("Cross-assistant retrieval is enabled for this assistant. You can search and read memories and past conversations from ALL assistants on demand.")
+    appendLine()
+    appendLine("## Assistants")
+    val listed = if (allAssistants.any { it.id == currentAssistant.id }) {
+        allAssistants
+    } else {
+        listOf(currentAssistant) + allAssistants
+    }
+    listed.forEach { item ->
+        val label = item.name.replace(Regex("[\\r\\n<>]"), " ").trim().ifEmpty { item.id.toString() }
+        val marker = if (item.id == currentAssistant.id) " (current)" else ""
+        appendLine("- id=${item.id} | name=$label | memory_store=${item.memoryId}$marker")
+    }
+    appendLine()
+    appendLine("## How to retrieve across assistants")
+    appendLine("- Memories: call memory_list (omit assistant_id to list all assistants' memories, or pass assistant_id / query / path_prefix), then call memory_read with the returned assistant_id and path. Memory writes, if enabled, only modify the current assistant's own memory store.")
+    appendLine("- Conversations: recent_chats, conversation_search, and conversation_read cover all assistants by default; pass assistant_id to recent_chats or conversation_search to narrow to one assistant.")
+    append("</cross_assistant_retrieval>")
 }
 
 /** 一个对话里交给整理器的部分，消息已经转成文本 */

@@ -262,6 +262,20 @@ class CanonicalSyncHashTest {
     }
 
     @Test
+    fun `assistant enableCrossAssistantSearch false matches legacy hash while true changes hash`() {
+        val legacyAssistantJson = """{"id":"3d47790c-c415-4b90-9388-751128adb0a0","name":"全科讲题辅导助手","enableMemory":true}"""
+        val defaultFalseJson = """{"id":"3d47790c-c415-4b90-9388-751128adb0a0","name":"全科讲题辅导助手","enableMemory":true,"enableCrossAssistantSearch":false}"""
+        val enabledTrueJson = """{"id":"3d47790c-c415-4b90-9388-751128adb0a0","name":"全科讲题辅导助手","enableMemory":true,"enableCrossAssistantSearch":true}"""
+
+        val legacyHash = CanonicalSyncHash.computeSemanticHash("assistant", legacyAssistantJson)
+        val falseHash = CanonicalSyncHash.computeSemanticHash("assistant", defaultFalseJson)
+        val trueHash = CanonicalSyncHash.computeSemanticHash("assistant", enabledTrueJson)
+
+        assertEquals(legacyHash, falseHash)
+        assertNotEquals(legacyHash, trueHash)
+    }
+
+    @Test
     fun `extra_setting ignores local-only font size fields when normalizing and hashing`() {
         val withLegacyFonts = """{"themeId":"default","displaySetting":{"showMessageJumper":true,"fontSizeRatio":1.5,"messageBlockTitleFontSizeRatio":1.25,"compactConversationMap":true}}"""
         val withoutFonts = """{"themeId":"default","displaySetting":{"showMessageJumper":true}}"""

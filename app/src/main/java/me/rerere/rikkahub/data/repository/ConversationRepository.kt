@@ -60,7 +60,7 @@ class ConversationRepository(
         messageNodeDAO.hasFileReference(JsonInstant.encodeToString(fileUrl))
 
     suspend fun getConversationHistory(
-        assistantId: Uuid,
+        assistantId: Uuid?,
         currentId: Uuid,
         oldestFirst: Boolean,
         createdFrom: Instant?,
@@ -69,7 +69,7 @@ class ConversationRepository(
         limit: Int,
     ): List<Conversation> =
         conversationDAO.getConversationHistory(
-            assistantId = assistantId.toString(),
+            assistantId = assistantId?.toString(),
             currentId = currentId.toString(),
             oldestFirst = oldestFirst,
             createdFrom = createdFrom?.toEpochMilli(),
@@ -80,20 +80,21 @@ class ConversationRepository(
 
     /** 只读取请求范围内选中的消息分支，权限检查和读取共用同一份数据库快照。 */
     suspend fun readConversationHistory(
-        assistantId: Uuid,
+        assistantId: Uuid?,
         conversationId: Uuid,
         offset: Int,
         limit: Int,
         textLength: Int,
     ): ConversationHistoryPage? = database.withTransaction {
         val id = conversationId.toString()
-        val title = conversationDAO.getHistoryConversationTitle(id, assistantId.toString())
+        val header = conversationDAO.getHistoryConversationHeader(id, assistantId?.toString())
             ?: return@withTransaction null
         val messages = messageNodeDAO.getConversationExcerpts(id, offset, limit + 1, textLength)
         ConversationHistoryPage(
-            title = title,
+            title = header.title,
             messages = messages.take(limit),
             hasMore = messages.size > limit,
+            assistantId = header.assistantId,
         )
     }
 
@@ -730,8 +731,14 @@ data class ConversationPageResult(
     val nextOffset: Int?,
 )
 
+data class ConversationHistoryHeader(
+    val title: String,
+    val assistantId: String,
+)
+
 data class ConversationHistoryPage(
     val title: String,
     val messages: List<ConversationExcerpt>,
     val hasMore: Boolean,
+    val assistantId: String = "",
 )

@@ -78,6 +78,7 @@ import me.rerere.rikkahub.ui.components.richtext.MarkdownBlock
 import me.rerere.rikkahub.ui.components.ui.Favicon
 import me.rerere.rikkahub.ui.components.ui.FaviconRow
 import me.rerere.rikkahub.ui.context.LocalNavController
+import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.ui.modifier.shimmer
 import me.rerere.rikkahub.utils.JsonInstantPretty
 import me.rerere.rikkahub.utils.jsonPrimitiveOrNull
@@ -117,9 +118,22 @@ class MemoryFileToolUI(override val toolName: String) : ToolUIRenderer {
     @Composable
     override fun Summary(context: ToolUIContext) {
         val navController = LocalNavController.current
+        val settings = LocalSettings.current
         val paths = paths(context)
+        val requestedAssistantId = context.arguments.jsonObjectOrNull
+            ?.get("assistant_id")
+            ?.jsonPrimitiveOrNull
+            ?.contentOrNull
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() && !it.equals("all", ignoreCase = true) }
+        val resolvedMemoryId = when (requestedAssistantId) {
+            null -> context.assistant?.memoryId
+            MemoryRepository.GLOBAL_MEMORY_ID -> MemoryRepository.GLOBAL_MEMORY_ID
+            else -> settings.assistants.find { it.id.toString() == requestedAssistantId }?.memoryId
+                ?: requestedAssistantId
+        }
         // 参数还在生成时路径可能不完整; 删掉的文件没有详情可看
-        val memoryId = context.assistant?.memoryId
+        val memoryId = resolvedMemoryId
             ?.takeIf { !context.loading && toolName != MemoryToolNames.DELETE }
         Column {
             paths.take(MAX_SUMMARY_PATHS).fastForEach { path ->

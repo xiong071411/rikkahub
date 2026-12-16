@@ -27,6 +27,7 @@ import me.rerere.rikkahub.data.ai.prompts.CHEMICAL_STRUCTURE_PROMPT
 import me.rerere.rikkahub.data.ai.prompts.FUNCTION_PLOT_PROMPT
 import me.rerere.rikkahub.data.ai.prompts.MESSAGE_BLOCKS_PROMPT
 import me.rerere.rikkahub.data.ai.prompts.VISUAL_DIAGRAM_PROMPT
+import me.rerere.rikkahub.data.ai.prompts.buildCrossAssistantRetrievalPrompt
 import me.rerere.rikkahub.data.ai.prompts.buildMemoryPrompt
 import me.rerere.rikkahub.data.ai.tools.ChatToolFactory
 import me.rerere.rikkahub.data.ai.tools.ConversationHistoryBudget
@@ -317,6 +318,15 @@ class ChatRequestFactory(
                             files = turn.memories,
                             learningMode = assistant.learningMemoryMode,
                             compactPrompt = assistant.useCompactMemoryPrompt,
+                        )
+                    )
+                }
+                if (assistant.enableCrossAssistantSearch) {
+                    appendLine()
+                    append(
+                        buildCrossAssistantRetrievalPrompt(
+                            currentAssistant = assistant,
+                            allAssistants = turn.settings.assistants,
                         )
                     )
                 }

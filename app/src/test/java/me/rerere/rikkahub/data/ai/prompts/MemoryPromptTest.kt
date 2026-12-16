@@ -1,10 +1,13 @@
 package me.rerere.rikkahub.data.ai.prompts
 
+import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.MemoryFile
+import me.rerere.rikkahub.data.repository.MemoryRepository
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.uuid.Uuid
 
 class MemoryPromptTest {
     private val profile = MemoryFile(MemoryFile.PROFILE_PATH, "- [stated] Name is Lin\n", updatedAt = 0)
@@ -148,5 +151,32 @@ class MemoryPromptTest {
     fun `whole-store tidying is only asked for in a full review`() {
         assertFalse(buildMemoryConsolidationPrompt(fullReview = false).contains("## Full review"))
         assertTrue(buildMemoryConsolidationPrompt(fullReview = true).contains("## Full review"))
+    }
+
+    @Test
+    fun `cross-assistant retrieval prompt lists assistants and memory stores`() {
+        val current = Assistant(
+            id = Uuid.parse("10000000-0000-0000-0000-000000000001"),
+            name = "总管助手",
+            enableCrossAssistantSearch = true,
+        )
+        val tutor = Assistant(
+            id = Uuid.parse("10000000-0000-0000-0000-000000000002"),
+            name = "全科讲题辅导助手",
+            enableMemory = true,
+        )
+        val global = Assistant(
+            id = Uuid.parse("10000000-0000-0000-0000-000000000003"),
+            name = "日常助手",
+            useGlobalMemory = true,
+        )
+
+        val prompt = buildCrossAssistantRetrievalPrompt(current, listOf(current, tutor, global))
+        assertTrue(prompt.contains("<cross_assistant_retrieval>"))
+        assertTrue(prompt.contains("name=总管助手 | memory_store=${current.id} (current)"))
+        assertTrue(prompt.contains("name=全科讲题辅导助手 | memory_store=${tutor.id}"))
+        assertTrue(prompt.contains("name=日常助手 | memory_store=${MemoryRepository.GLOBAL_MEMORY_ID}"))
+        assertTrue(prompt.contains("memory_list"))
+        assertTrue(prompt.contains("conversation_search"))
     }
 }

@@ -8,6 +8,7 @@ import androidx.room.Query
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 import me.rerere.rikkahub.data.db.entity.ConversationEntity
+import me.rerere.rikkahub.data.repository.ConversationHistoryHeader
 import me.rerere.rikkahub.data.repository.LightConversationEntity
 
 @Dao
@@ -52,7 +53,7 @@ interface ConversationDAO {
         SELECT id, assistant_id AS assistantId, title, is_pinned AS isPinned, create_at AS createAt,
                update_at AS updateAt, folder_id AS folderId, preview
         FROM conversationentity
-        WHERE assistant_id = :assistantId AND id != :currentId
+        WHERE (:assistantId IS NULL OR assistant_id = :assistantId) AND id != :currentId
           AND (:createdFrom IS NULL OR create_at >= :createdFrom)
           AND (:createdBefore IS NULL OR create_at < :createdBefore)
         ORDER BY CASE WHEN :oldestFirst THEN create_at END ASC,
@@ -62,7 +63,7 @@ interface ConversationDAO {
         """
     )
     suspend fun getConversationHistory(
-        assistantId: String,
+        assistantId: String?,
         currentId: String,
         oldestFirst: Boolean,
         createdFrom: Long?,
@@ -71,8 +72,10 @@ interface ConversationDAO {
         limit: Int,
     ): List<LightConversationEntity>
 
-    @Query("SELECT title FROM conversationentity WHERE id = :id AND assistant_id = :assistantId")
-    suspend fun getHistoryConversationTitle(id: String, assistantId: String): String?
+    @Query(
+        "SELECT title, assistant_id AS assistantId FROM conversationentity WHERE id = :id AND (:assistantId IS NULL OR assistant_id = :assistantId)"
+    )
+    suspend fun getHistoryConversationHeader(id: String, assistantId: String?): ConversationHistoryHeader?
 
     @Query(
         "SELECT * FROM conversationentity WHERE title LIKE '%' || :searchText || '%' ORDER BY is_pinned DESC, update_at DESC"

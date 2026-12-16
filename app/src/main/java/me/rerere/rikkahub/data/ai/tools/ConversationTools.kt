@@ -20,6 +20,7 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.common.http.jsonPrimitiveOrNull
 import me.rerere.common.http.stringOrNull
 import me.rerere.rikkahub.data.db.fts.MessageSearchResult
+import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import java.time.Instant
@@ -47,133 +48,207 @@ fun createConversationTools(
     conversationRepo: ConversationRepository,
     assistantId: Uuid,
     conversationId: Uuid,
-): List<Tool> = listOf(
-    Tool(
-        name = "recent_chats",
-        description = """
-            Browse conversation titles and dates for this assistant. For early chats or an overview of a period,
-            use order "oldest" and optional creation date filters instead of guessing search terms.
-            Use conversation_read with a returned id to inspect a few representative messages.
-        """.trimIndent(),
-        parameters = {
-            InputSchema.Obj(
-                properties = buildJsonObject {
-                    put("order", buildJsonObject {
-                        put("type", "string")
-                        put("enum", buildJsonArray {
-                            add(JsonPrimitive("recent"))
-                            add(JsonPrimitive("oldest"))
-                        })
-                        put(
-                            "description",
-                            "recent sorts by pinned first and last activity (default); oldest sorts by creation date"
-                        )
-                    })
-                    historyDateFields()
-                    integerField("offset", "Number of conversations to skip (default: 0)")
-                    integerField("limit", "Maximum number of conversations (default: 10, max: 20)")
-                }
-            )
-        },
-        execute = listChats@{ input ->
-            val args = input as? JsonObject ?: return@listChats historyError("Expected a JSON object.")
-            val dateRange = readHistoryDateRange(args) ?: return@listChats historyError(HISTORY_DATE_ERROR)
-            val recent = conversationRepo.getConversationHistory(
-                assistantId = assistantId,
-                currentId = conversationId,
-                oldestFirst = args.stringOrNull("order") == "oldest",
-                createdFrom = dateRange.from,
-                createdBefore = dateRange.before,
-                offset = args.offset(),
-                limit = args.limit(default = 10, max = 20),
-            )
-            historyResult(buildJsonArray {
-                recent.forEach { conversation ->
-                    add(buildJsonObject {
-                        put("id", conversation.id.toString())
-                        put("title", conversation.title.historyTitle())
-                        put("created_date", conversation.createAt.historyDate())
-                        put("last_chat", conversation.updateAt.historyDate())
-                    })
-                }
-            })
-        }
-    ),
-    // 和 recent_chats 一样只查当前助手的对话 (#2372)。
-    conversationSearchTool { query, from, before ->
-        conversationRepo.searchMessages(
-            keyword = query,
-            assistantId = assistantId,
-            excludeConversationId = conversationId,
-            createdFrom = from,
-            createdBefore = before,
-        )
-    },
-    Tool(
-        name = "conversation_read",
-        description = """
-            Preview a few messages from a past conversation with this assistant. Use an id from recent_chats
-            or a conversation_id from conversation_search. Follow next_offset only for passages needed to answer.
-        """.trimIndent(),
-        parameters = {
-            InputSchema.Obj(
-                properties = buildJsonObject {
-                    put("conversation_id", buildJsonObject {
-                        put("type", "string")
-                        put("description", "Id of the conversation")
-                    })
-                    integerField("offset", "Zero-based position to start reading at (default: 0)")
-                    integerField("limit", "Maximum number of messages (default: $PREVIEW_DEFAULT_LIMIT, max: $PREVIEW_MAX_LIMIT)")
-                },
-                required = listOf("conversation_id"),
-            )
-        },
-        execute = preview@{ input ->
-            val args = input as? JsonObject ?: return@preview historyError("Expected a JSON object.")
-            val targetId = args.stringOrNull("conversation_id")?.let { runCatching { Uuid.parse(it) }.getOrNull() }
-                ?.takeUnless { it == conversationId }
-                ?: return@preview historyError("Choose a past conversation id from recent_chats or conversation_search.")
-            val offset = args.offset()
-            val page = conversationRepo.readConversationHistory(
-                assistantId = assistantId,
-                conversationId = targetId,
-                offset = offset,
-                limit = args.limit(PREVIEW_DEFAULT_LIMIT, PREVIEW_MAX_LIMIT),
-                textLength = PREVIEW_TEXT_LENGTH + 1,
-            ) ?: return@preview historyError("Conversation not found for this assistant.")
-            historyResult(buildJsonObject {
-                put("title", page.title.historyTitle())
-                put("messages", buildJsonArray {
-                    page.messages.forEachIndexed { index, message ->
-                        val text = message.text?.takeIf { it.isNotBlank() } ?: return@forEachIndexed
-                        if (message.isCheckpoint || (message.role != "user" && message.role != "assistant")) {
-                            return@forEachIndexed
+    allAssistants: List<Assistant>? = null,
+): List<Tool> {
+    val crossAssistant = allAssistants != null
+    val assistantNameById = allAssistants
+        ?.associate { it.id.toString() to it.name.ifBlank { it.id.toString() } }
+        .orEmpty()
+    return listOf(
+        Tool(
+            name = "recent_chats",
+            description = if (crossAssistant) {
+                """
+                Browse conversation titles and dates across all assistants (or a specific assistant via assistant_id).
+                For early chats or an overview of a period, use order "oldest" and optional creation date filters
+                instead of guessing search terms. Use conversation_read with a returned id to inspect messages.
+                """.trimIndent()
+            } else {
+                """
+                Browse conversation titles and dates for this assistant. For early chats or an overview of a period,
+                use order "oldest" and optional creation date filters instead of guessing search terms.
+                Use conversation_read with a returned id to inspect a few representative messages.
+                """.trimIndent()
+            },
+            parameters = {
+                InputSchema.Obj(
+                    properties = buildJsonObject {
+                        if (crossAssistant) {
+                            put("assistant_id", buildJsonObject {
+                                put("type", "string")
+                                put("description", "Optional assistant ID to filter by; omit to browse across all assistants")
+                            })
                         }
+                        put("order", buildJsonObject {
+                            put("type", "string")
+                            put("enum", buildJsonArray {
+                                add(JsonPrimitive("recent"))
+                                add(JsonPrimitive("oldest"))
+                            })
+                            put(
+                                "description",
+                                "recent sorts by pinned first and last activity (default); oldest sorts by creation date"
+                            )
+                        })
+                        historyDateFields()
+                        integerField("offset", "Number of conversations to skip (default: 0)")
+                        integerField("limit", "Maximum number of conversations (default: 10, max: 20)")
+                    }
+                )
+            },
+            execute = listChats@{ input ->
+                val args = input as? JsonObject ?: return@listChats historyError("Expected a JSON object.")
+                val filterAssistantId = if (crossAssistant) {
+                    val rawId = args.stringOrNull("assistant_id")?.trim().orEmpty()
+                    if (rawId.isEmpty() || rawId.equals("all", ignoreCase = true)) {
+                        null
+                    } else {
+                        runCatching { Uuid.parse(rawId) }.getOrNull()
+                            ?: return@listChats historyError("Invalid assistant_id.")
+                    }
+                } else {
+                    assistantId
+                }
+                val dateRange = readHistoryDateRange(args) ?: return@listChats historyError(HISTORY_DATE_ERROR)
+                val recent = conversationRepo.getConversationHistory(
+                    assistantId = filterAssistantId,
+                    currentId = conversationId,
+                    oldestFirst = args.stringOrNull("order") == "oldest",
+                    createdFrom = dateRange.from,
+                    createdBefore = dateRange.before,
+                    offset = args.offset(),
+                    limit = args.limit(default = 10, max = 20),
+                )
+                historyResult(buildJsonArray {
+                    recent.forEach { conversation ->
                         add(buildJsonObject {
-                            put("position", offset + index)
-                            put("role", message.role)
-                            put("date", message.date)
-                            put("text", text.historyExcerpt(PREVIEW_TEXT_LENGTH))
+                            put("id", conversation.id.toString())
+                            if (crossAssistant) {
+                                val convAssistantId = conversation.assistantId.toString()
+                                put("assistant_id", convAssistantId)
+                                put("assistant_name", assistantNameById[convAssistantId] ?: convAssistantId)
+                            }
+                            put("title", conversation.title.historyTitle())
+                            put("created_date", conversation.createAt.historyDate())
+                            put("last_chat", conversation.updateAt.historyDate())
                         })
                     }
                 })
-                if (page.hasMore) put("next_offset", offset + page.messages.size)
-            })
+            }
+        ),
+        conversationSearchTool(
+            crossAssistant = crossAssistant,
+            assistantNameById = assistantNameById,
+        ) { query, filterAssistantId, from, before ->
+            conversationRepo.searchMessages(
+                keyword = query,
+                assistantId = if (crossAssistant) filterAssistantId else assistantId,
+                excludeConversationId = conversationId,
+                createdFrom = from,
+                createdBefore = before,
+            )
         },
-    ),
-)
+        Tool(
+            name = "conversation_read",
+            description = if (crossAssistant) {
+                """
+                Preview a few messages from any past conversation across all assistants. Use an id from recent_chats
+                or a conversation_id from conversation_search. Follow next_offset only for passages needed to answer.
+                """.trimIndent()
+            } else {
+                """
+                Preview a few messages from a past conversation with this assistant. Use an id from recent_chats
+                or a conversation_id from conversation_search. Follow next_offset only for passages needed to answer.
+                """.trimIndent()
+            },
+            parameters = {
+                InputSchema.Obj(
+                    properties = buildJsonObject {
+                        put("conversation_id", buildJsonObject {
+                            put("type", "string")
+                            put("description", "Id of the conversation")
+                        })
+                        integerField("offset", "Zero-based position to start reading at (default: 0)")
+                        integerField("limit", "Maximum number of messages (default: $PREVIEW_DEFAULT_LIMIT, max: $PREVIEW_MAX_LIMIT)")
+                    },
+                    required = listOf("conversation_id"),
+                )
+            },
+            execute = preview@{ input ->
+                val args = input as? JsonObject ?: return@preview historyError("Expected a JSON object.")
+                val targetId = args.stringOrNull("conversation_id")?.let { runCatching { Uuid.parse(it) }.getOrNull() }
+                    ?.takeUnless { it == conversationId }
+                    ?: return@preview historyError("Choose a past conversation id from recent_chats or conversation_search.")
+                val offset = args.offset()
+                val page = conversationRepo.readConversationHistory(
+                    assistantId = if (crossAssistant) null else assistantId,
+                    conversationId = targetId,
+                    offset = offset,
+                    limit = args.limit(PREVIEW_DEFAULT_LIMIT, PREVIEW_MAX_LIMIT),
+                    textLength = PREVIEW_TEXT_LENGTH + 1,
+                ) ?: return@preview historyError(
+                    if (crossAssistant) "Conversation not found." else "Conversation not found for this assistant."
+                )
+                historyResult(buildJsonObject {
+                    put("title", page.title.historyTitle())
+                    if (crossAssistant && page.assistantId.isNotBlank()) {
+                        put("assistant_id", page.assistantId)
+                        put("assistant_name", assistantNameById[page.assistantId] ?: page.assistantId)
+                    }
+                    put("messages", buildJsonArray {
+                        page.messages.forEachIndexed { index, message ->
+                            val text = message.text?.takeIf { it.isNotBlank() } ?: return@forEachIndexed
+                            if (message.isCheckpoint || (message.role != "user" && message.role != "assistant")) {
+                                return@forEachIndexed
+                            }
+                            add(buildJsonObject {
+                                put("position", offset + index)
+                                put("role", message.role)
+                                put("date", message.date)
+                                put("text", text.historyExcerpt(PREVIEW_TEXT_LENGTH))
+                            })
+                        }
+                    })
+                    if (page.hasMore) put("next_offset", offset + page.messages.size)
+                })
+            },
+        ),
+    )
+}
 
 internal fun conversationSearchTool(
     defaultLimit: Int = SEARCH_DEFAULT_LIMIT,
     maxLimit: Int = SEARCH_MAX_LIMIT,
     search: suspend (query: String, createdFrom: Instant?, createdBefore: Instant?) -> List<MessageSearchResult>,
+): Tool = conversationSearchTool(
+    defaultLimit = defaultLimit,
+    maxLimit = maxLimit,
+    crossAssistant = false,
+    assistantNameById = emptyMap(),
+) { query, _, from, before -> search(query, from, before) }
+
+internal fun conversationSearchTool(
+    defaultLimit: Int = SEARCH_DEFAULT_LIMIT,
+    maxLimit: Int = SEARCH_MAX_LIMIT,
+    crossAssistant: Boolean,
+    assistantNameById: Map<String, String> = emptyMap(),
+    search: suspend (query: String, assistantId: Uuid?, createdFrom: Instant?, createdBefore: Instant?) -> List<MessageSearchResult>,
 ) = Tool(
     name = "conversation_search",
-    description = """
+    description = if (crossAssistant) {
+        """
+        Search past conversation messages across all assistants (or a specific assistant via assistant_id) for a
+        specific person, topic, or phrase. Use distinctive keywords. For an overview of a period or the earliest
+        conversations, browse by date with recent_chats when available. Only request as many results as you need.
+        Matching words are marked with [brackets].
+        """.trimIndent()
+    } else {
+        """
         Search past conversation messages for a specific person, topic, or phrase. Use distinctive keywords.
         For an overview of a period or the earliest conversations, browse by date with recent_chats when available.
         Only request as many results as you need. Matching words are marked with [brackets].
-    """.trimIndent(),
+        """.trimIndent()
+    },
     parameters = {
         InputSchema.Obj(
             properties = buildJsonObject {
@@ -181,6 +256,12 @@ internal fun conversationSearchTool(
                     put("type", "string")
                     put("description", "Specific word or short phrase with at least two letters or digits")
                 })
+                if (crossAssistant) {
+                    put("assistant_id", buildJsonObject {
+                        put("type", "string")
+                        put("description", "Optional assistant ID to filter by; omit to search across all assistants")
+                    })
+                }
                 historyDateFields()
                 integerField("limit", "Maximum number of results (default: $defaultLimit, max: $maxLimit)")
             },
@@ -195,10 +276,21 @@ internal fun conversationSearchTool(
         ) {
             return@find historyError("Use a specific phrase with at least two letters or digits and no more than $HISTORY_QUERY_LENGTH characters.")
         }
+        val filterAssistantId = if (crossAssistant) {
+            val rawId = args.stringOrNull("assistant_id")?.trim().orEmpty()
+            if (rawId.isEmpty() || rawId.equals("all", ignoreCase = true)) {
+                null
+            } else {
+                runCatching { Uuid.parse(rawId) }.getOrNull()
+                    ?: return@find historyError("Invalid assistant_id.")
+            }
+        } else {
+            null
+        }
         val dateRange = readHistoryDateRange(args) ?: return@find historyError(HISTORY_DATE_ERROR)
         val limit = args.limit(defaultLimit, maxLimit)
         val hitsPerConversation = mutableMapOf<String, Int>()
-        val results = search(query, dateRange.from, dateRange.before).asSequence()
+        val results = search(query, filterAssistantId, dateRange.from, dateRange.before).asSequence()
             .distinctBy { it.messageId }
             .filter { result ->
                 val count = hitsPerConversation.getOrDefault(result.conversationId, 0)
@@ -210,6 +302,10 @@ internal fun conversationSearchTool(
             results.forEach { result ->
                 add(buildJsonObject {
                     put("conversation_id", result.conversationId)
+                    if (crossAssistant && result.assistantId.isNotBlank()) {
+                        put("assistant_id", result.assistantId)
+                        put("assistant_name", assistantNameById[result.assistantId] ?: result.assistantId)
+                    }
                     put("title", result.title.historyTitle())
                     put("snippet", result.snippet.historyExcerpt(HISTORY_EXCERPT_LENGTH))
                     put("created_date", result.createAt.historyDate())

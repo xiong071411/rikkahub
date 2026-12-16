@@ -150,10 +150,20 @@ private fun List<UIMessagePart>.parseHistoryResult(): JsonElement? {
     return runCatching { Json.parseToJsonElement(text) }.getOrNull()
 }
 
-private data class HistorySearch(val query: String, val createdFrom: String?, val createdBefore: String?)
+private data class HistorySearch(
+    val query: String,
+    val createdFrom: String?,
+    val createdBefore: String?,
+    val assistantId: String?,
+)
 
 private fun JsonElement.historySearch(): HistorySearch? {
     val args = this as? JsonObject ?: return null
     val query = normalizeHistoryQuery(args.stringOrNull("query").orEmpty()).lowercase()
-    return HistorySearch(query, args.stringOrNull("created_from"), args.stringOrNull("created_before"))
+    return HistorySearch(
+        query = query,
+        createdFrom = args.stringOrNull("created_from"),
+        createdBefore = args.stringOrNull("created_before"),
+        assistantId = args.stringOrNull("assistant_id")?.trim()?.takeIf { it.isNotEmpty() },
+    )
 }

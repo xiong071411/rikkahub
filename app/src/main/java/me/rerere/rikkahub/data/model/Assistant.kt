@@ -33,6 +33,7 @@ data class Assistant(
     val autoConsolidateMemory: Boolean = true, // 对话停下来后在后台自动整理记忆; 关闭后只能手动整理
     val learningMemoryMode: Boolean = false, // 学习模式记忆：结合助手输出与用户输入整理薄弱点，不截断助手长回复
     val enableRecentChatsReference: Boolean = false,
+    val enableCrossAssistantSearch: Boolean = false, // 允许检索所有助手的记忆与历史会话
     val messageTemplate: String = "{{ message }}",
     val presetMessages: List<UIMessage> = emptyList(),
     val quickMessageIds: Set<Uuid> = emptySet(),

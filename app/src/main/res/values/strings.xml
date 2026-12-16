@@ -1628,6 +1628,8 @@
   <string name="assistant_page_memory_auto_dream_desc">Turn chats into memories in the background once they pause. When off, this only happens when you tap Dream now</string>
   <string name="assistant_page_memory_learning_mode">Learning mode</string>
   <string name="assistant_page_memory_learning_mode_desc">Organize weak points and mistake patterns from both user input and assistant output without truncating long assistant replies</string>
+  <string name="assistant_page_cross_assistant_search">Cross-Assistant Memory &amp; Chat Retrieval</string>
+  <string name="assistant_page_cross_assistant_search_desc">Allow the model to search and read memories and past conversations across all assistants (read-only for other assistants)</string>
   <string name="chat_message_usage_title">Usage</string>
   <string name="chat_message_usage_steps">%1$d steps</string>
   <string name="chat_message_usage_context_short">%1$s ctx</string>
