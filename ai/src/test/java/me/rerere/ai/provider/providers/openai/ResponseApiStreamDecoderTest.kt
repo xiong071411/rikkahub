@@ -26,6 +26,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
 
 class ResponseApiStreamDecoderTest {
     private val api = ResponseAPI(OkHttpClient())
@@ -477,6 +480,184 @@ class ResponseApiStreamDecoderTest {
         assertEquals("result", tool.output.filterIsInstance<UIMessagePart.Text>().single().text)
     }
 
+    @Test
+    fun `reasoning item should preserve silent thinking duration from response created`() {
+        var now = Instant.parse("2026-12-16T09:00:00Z")
+        val decoder = ResponseApiStreamDecoder(clock = { now })
+        val chunks = buildList {
+            addAll(decoder.decode(buildJsonObject { put("type", "response.created") }))
+            now += 100.milliseconds
+            addAll(decoder.decode(buildJsonObject { put("type", "response.in_progress") }))
+            now += 44.seconds
+            addAll(decoder.decode(reasoningItemEvent("response.output_item.added", id = "rs_1")))
+            now += 10.milliseconds
+            addAll(decoder.decode(buildJsonObject {
+                put("type", "response.reasoning_summary_part.added")
+                put("item_id", "rs_1")
+                put("summary_index", 0)
+            }))
+            addAll(decoder.decode(buildJsonObject {
+                put("type", "response.reasoning_summary_text.delta")
+                put("item_id", "rs_1")
+                put("summary_index", 0)
+                put("delta", "**Checking answers**")
+            }))
+            now += 10.milliseconds
+            addAll(decoder.decode(reasoningItemEvent("response.output_item.done", encryptedContent = "enc_1", id = "rs_1")))
+        }
+
+        val handler = StreamChunkHandler(Model(modelId = "test-model"))
+        val messages = chunks.fold(listOf(UIMessage.user("hello"))) { messages, chunk ->
+            handler.handle(messages, chunk)
+        }
+        val reasoning = messages.last().parts.filterIsInstance<UIMessagePart.Reasoning>().single()
+
+        assertEquals("**Checking answers**", reasoning.reasoning)
+        assertEquals(ReasoningType.SUMMARY_TEXT, reasoning.reasoningType)
+        assertEquals(Instant.parse("2026-12-16T09:00:00Z"), reasoning.createdAt)
+        assertEquals(now, reasoning.finishedAt)
+        assertEquals(44_120.milliseconds, reasoning.finishedAt!! - reasoning.createdAt)
+        assertEquals("enc_1", reasoning.metadataAs<OpenAIReasoningMetadata>()?.encryptedContent)
+    }
+
+    @Test
+    fun `multiple summary indices in one reasoning item should merge into a single timed part`() {
+        var now = Instant.parse("2026-12-16T09:00:00Z")
+        val decoder = ResponseApiStreamDecoder(clock = { now })
+        val chunks = buildList {
+            addAll(decoder.decode(reasoningItemEvent("response.output_item.added", id = "rs_1")))
+            now += 3.seconds
+            addAll(decoder.decode(buildJsonObject {
+                put("type", "response.reasoning_summary_part.added")
+                put("item_id", "rs_1")
+                put("summary_index", 0)
+            }))
+            addAll(decoder.decode(buildJsonObject {
+                put("type", "response.reasoning_summary_text.delta")
+                put("item_id", "rs_1")
+                put("summary_index", 0)
+                put("delta", "**First check**")
+            }))
+            now += 4.seconds
+            addAll(decoder.decode(buildJsonObject {
+                put("type", "response.reasoning_summary_part.added")
+                put("item_id", "rs_1")
+                put("summary_index", 1)
+            }))
+            addAll(decoder.decode(buildJsonObject {
+                put("type", "response.reasoning_summary_text.delta")
+                put("item_id", "rs_1")
+                put("summary_index", 1)
+                put("delta", "**Second check**")
+            }))
+            now += 10.milliseconds
+            addAll(decoder.decode(reasoningItemEvent("response.output_item.done", encryptedContent = "enc_1", id = "rs_1")))
+        }
+
+        val handler = StreamChunkHandler(Model(modelId = "test-model"))
+        val messages = chunks.fold(listOf(UIMessage.user("hello"))) { messages, chunk ->
+            handler.handle(messages, chunk)
+        }
+        val reasoningParts = messages.last().parts.filterIsInstance<UIMessagePart.Reasoning>()
+
+        assertEquals(1, reasoningParts.size)
+        val reasoning = reasoningParts.single()
+        assertEquals("**First check**\n\n**Second check**", reasoning.reasoning)
+        assertEquals(ReasoningType.SUMMARY_TEXT, reasoning.reasoningType)
+        assertEquals(7_010.milliseconds, reasoning.finishedAt!! - reasoning.createdAt)
+        assertEquals("enc_1", reasoning.metadataAs<OpenAIReasoningMetadata>()?.encryptedContent)
+
+        val replayed = api.buildMessages(messages).last().jsonObject
+        assertEquals("rs_1", replayed["id"]?.jsonPrimitive?.content)
+        assertEquals("enc_1", replayed["encrypted_content"]?.jsonPrimitive?.content)
+        assertEquals(
+            "**First check**\n\n**Second check**",
+            replayed["summary"]?.jsonArray?.single()?.jsonObject?.get("text")?.jsonPrimitive?.content,
+        )
+    }
+
+    @Test
+    fun `consecutive reasoning items should preserve inter-item silent thinking time`() {
+        var now = Instant.parse("2026-12-16T09:00:00Z")
+        val decoder = ResponseApiStreamDecoder(clock = { now })
+        val chunks = buildList {
+            addAll(decoder.decode(buildJsonObject { put("type", "response.created") }))
+            now += 1.seconds
+            addAll(decoder.decode(reasoningItemEvent("response.output_item.added", id = "rs_1")))
+            now += 5.seconds
+            addAll(decoder.decode(buildJsonObject {
+                put("type", "response.reasoning_summary_text.delta")
+                put("item_id", "rs_1")
+                put("summary_index", 0)
+                put("delta", "**Step 1**")
+            }))
+            addAll(decoder.decode(reasoningItemEvent("response.output_item.done", encryptedContent = "enc_1", id = "rs_1")))
+
+            // 第二个纯加密 item 静默思考 5 秒后才到达 added 与 done
+            now += 4_990.milliseconds
+            addAll(decoder.decode(reasoningItemEvent("response.output_item.added", id = "rs_2")))
+            now += 10.milliseconds
+            addAll(decoder.decode(reasoningItemEvent("response.output_item.done", encryptedContent = "enc_2", id = "rs_2")))
+
+            // 第三个 item 跳过 added 直接下发 done
+            now += 3.seconds
+            addAll(decoder.decode(reasoningItemEvent("response.output_item.done", encryptedContent = "enc_3", id = "rs_3")))
+        }
+
+        val handler = StreamChunkHandler(Model(modelId = "test-model"))
+        val messages = chunks.fold(listOf(UIMessage.user("hello"))) { messages, chunk ->
+            handler.handle(messages, chunk)
+        }
+        val reasoningParts = messages.last().parts.filterIsInstance<UIMessagePart.Reasoning>()
+
+        assertEquals(3, reasoningParts.size)
+        assertEquals(6.seconds, reasoningParts[0].finishedAt!! - reasoningParts[0].createdAt)
+        assertEquals(5.seconds, reasoningParts[1].finishedAt!! - reasoningParts[1].createdAt)
+        assertEquals("", reasoningParts[1].reasoning)
+        assertEquals(3.seconds, reasoningParts[2].finishedAt!! - reasoningParts[2].createdAt)
+        assertEquals("", reasoningParts[2].reasoning)
+    }
+
+    @Test
+    fun `server tool time should not leak into subsequent reasoning duration`() {
+        var now = Instant.parse("2026-12-16T09:00:00Z")
+        val decoder = ResponseApiStreamDecoder(clock = { now })
+        val chunks = buildList {
+            addAll(decoder.decode(buildJsonObject { put("type", "response.created") }))
+            now += 1.seconds
+            addAll(decoder.decode(buildJsonObject {
+                put("type", "response.output_item.added")
+                put("item", webSearchItem("in_progress"))
+            }))
+            now += 9.seconds
+            addAll(decoder.decode(buildJsonObject {
+                put("type", "response.output_item.done")
+                put("item", webSearchItem("completed"))
+            }))
+            val afterSearch = now
+            now += 3.seconds
+            addAll(decoder.decode(reasoningItemEvent("response.output_item.added", id = "rs_after")))
+            addAll(decoder.decode(buildJsonObject {
+                put("type", "response.reasoning_summary_text.delta")
+                put("item_id", "rs_after")
+                put("summary_index", 0)
+                put("delta", "**After search**")
+            }))
+            now += 20.milliseconds
+            addAll(decoder.decode(reasoningItemEvent("response.output_item.done", encryptedContent = "enc", id = "rs_after")))
+            assertEquals(afterSearch + 3_020.milliseconds, now)
+        }
+
+        val handler = StreamChunkHandler(Model(modelId = "test-model"))
+        val messages = chunks.fold(listOf(UIMessage.user("search"))) { messages, chunk ->
+            handler.handle(messages, chunk)
+        }
+        val reasoning = messages.last().parts.filterIsInstance<UIMessagePart.Reasoning>().single()
+
+        assertEquals(Instant.parse("2026-12-16T09:00:10Z"), reasoning.createdAt)
+        assertEquals(3_020.milliseconds, reasoning.finishedAt!! - reasoning.createdAt)
+    }
+
     private fun functionCallOutputItemEvent(type: String) = buildJsonObject {
         put("type", type)
         put("output_index", 2)
@@ -522,11 +703,15 @@ class ResponseApiStreamDecoderTest {
         })
     }
 
-    private fun reasoningItemEvent(type: String, encryptedContent: String? = null) = buildJsonObject {
+    private fun reasoningItemEvent(
+        type: String,
+        encryptedContent: String? = null,
+        id: String = "rs_test",
+    ) = buildJsonObject {
         put("type", type)
         put("item", buildJsonObject {
             put("type", "reasoning")
-            put("id", "rs_test")
+            put("id", id)
             encryptedContent?.let { put("encrypted_content", it) }
         })
     }

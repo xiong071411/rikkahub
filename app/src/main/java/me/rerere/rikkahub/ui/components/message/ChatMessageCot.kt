@@ -34,10 +34,14 @@ import me.rerere.rikkahub.utils.extractThinkingTitle
 import kotlinx.coroutines.delay
 import kotlin.time.Clock
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.DurationUnit
 import me.rerere.rikkahub.utils.JsonInstant
 
 internal const val CHART_DISPLAY_TOOL_NAME = "chart_display"
+
+// 历史或纯元数据加密推理块可能没有文本且耗时接近 0ms，单独展示会呈现空白的「思考了 0.0 秒」卡片
+private val EMPTY_REASONING_MIN_DISPLAY_DURATION = 50.milliseconds
 
 /**
  * 思考步骤类型，用于分组 Reasoning、客户端 Tool、ServerTool 和 Notice
@@ -136,9 +140,12 @@ private fun ActiveReasoningSummary(
     reasoning: UIMessagePart.Reasoning,
     modifier: Modifier = Modifier,
 ) {
-    val duration by produceState(Clock.System.now() - reasoning.createdAt, reasoning.createdAt) {
+    val duration by produceState(
+        (Clock.System.now() - reasoning.createdAt).coerceAtLeast(Duration.ZERO),
+        reasoning.createdAt,
+    ) {
         while (true) {
-            value = Clock.System.now() - reasoning.createdAt
+            value = (Clock.System.now() - reasoning.createdAt).coerceAtLeast(Duration.ZERO)
             delay(100)
         }
     }
@@ -182,7 +189,7 @@ private fun finishedSummary(steps: List<ThinkingStep>): String {
     val thinkingDuration = steps.fold(Duration.ZERO) { acc, step ->
         val reasoning = (step as? ThinkingStep.ReasoningStep)?.reasoning ?: return@fold acc
         val finishedAt = reasoning.finishedAt ?: return@fold acc
-        acc + (finishedAt - reasoning.createdAt)
+        acc + (finishedAt - reasoning.createdAt).coerceAtLeast(Duration.ZERO)
     }
     val hasReasoning = steps.any { it is ThinkingStep.ReasoningStep }
     val toolCount = steps.count { it is ThinkingStep.ToolStep || it is ThinkingStep.ServerToolStep }
@@ -234,8 +241,18 @@ sealed interface MessagePartBlock {
 fun List<UIMessagePart>.groupMessageParts(): List<MessagePartBlock> {
     val result = mutableListOf<MessagePartBlock>()
     var currentThinkingSteps = mutableListOf<ThinkingStep>()
+    var pendingReasonings = mutableListOf<UIMessagePart.Reasoning>()
+
+    fun flushPendingReasonings() {
+        if (pendingReasonings.isEmpty()) return
+        mergeConsecutiveReasonings(pendingReasonings)?.let { merged ->
+            currentThinkingSteps.add(ThinkingStep.ReasoningStep(merged))
+        }
+        pendingReasonings = mutableListOf()
+    }
 
     fun flushThinkingSteps() {
+        flushPendingReasonings()
         if (currentThinkingSteps.isNotEmpty()) {
             result.add(MessagePartBlock.ThinkingBlock(currentThinkingSteps.toList()))
             currentThinkingSteps = mutableListOf()
@@ -245,10 +262,11 @@ fun List<UIMessagePart>.groupMessageParts(): List<MessagePartBlock> {
     this.fastForEachIndexed { index, part ->
         when (part) {
             is UIMessagePart.Reasoning -> {
-                currentThinkingSteps.add(ThinkingStep.ReasoningStep(part))
+                pendingReasonings.add(part)
             }
 
             is UIMessagePart.Tool -> {
+                flushPendingReasonings()
                 if (part.isSuccessfulChartDisplay()) {
                     flushThinkingSteps()
                     result.add(MessagePartBlock.ChartBlock(part, index))
@@ -258,10 +276,12 @@ fun List<UIMessagePart>.groupMessageParts(): List<MessagePartBlock> {
             }
 
             is UIMessagePart.ServerTool -> {
+                flushPendingReasonings()
                 currentThinkingSteps.add(ThinkingStep.ServerToolStep(part))
             }
 
             is UIMessagePart.Notice -> {
+                flushPendingReasonings()
                 currentThinkingSteps.add(ThinkingStep.NoticeStep(part))
             }
 
@@ -276,6 +296,43 @@ fun List<UIMessagePart>.groupMessageParts(): List<MessagePartBlock> {
     }
     flushThinkingSteps()
     return result
+}
+
+/**
+ * 将同一次连续思考阶段内拆散的多个 [UIMessagePart.Reasoning]（例如 Responses API 多段 reasoning item
+ * 或多条 summary_index）在界面展示层合并为单个步骤，不改动持久化的原始 [UIMessagePart] 以便协议回传。
+ */
+private fun mergeConsecutiveReasonings(
+    parts: List<UIMessagePart.Reasoning>,
+): UIMessagePart.Reasoning? {
+    if (parts.isEmpty()) return null
+    val merged = if (parts.size == 1) {
+        parts[0]
+    } else {
+        val createdAt = parts.minOf { it.createdAt }
+        val finishedAt = if (parts.any { it.finishedAt == null }) {
+            null
+        } else {
+            parts.mapNotNull { it.finishedAt }.maxOrNull()
+        }
+        val combinedText = parts.asSequence()
+            .map { it.reasoning }
+            .filter { it.isNotBlank() }
+            .joinToString("\n\n")
+        parts.last().copy(
+            reasoning = combinedText,
+            createdAt = createdAt,
+            finishedAt = finishedAt,
+        )
+    }
+    val finishedAt = merged.finishedAt
+    if (finishedAt != null && merged.reasoning.isBlank()) {
+        val duration = (finishedAt - merged.createdAt).coerceAtLeast(Duration.ZERO)
+        if (duration < EMPTY_REASONING_MIN_DISPLAY_DURATION) {
+            return null
+        }
+    }
+    return merged
 }
 
 private fun UIMessagePart.Tool.isSuccessfulChartDisplay(): Boolean {

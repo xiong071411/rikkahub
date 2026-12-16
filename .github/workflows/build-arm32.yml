@@ -161,7 +161,7 @@ jobs:
       - name: Test app sync, image rotation and settings recovery
         run: |
           chmod +x gradlew
-          ./gradlew :app:testCoexistNormalDebugUnitTest --tests '*Sync*' --tests '*MemoryRepositoryTest' --tests '*MemoryConsolidat*' --tests '*MemoryPromptTest' --tests '*ChatInputStateTest' --tests '*MarkdownUtilsTest' --tests '*BatchImageRotation*' --tests '*ConversationToolsTest' --tests '*SettingsStoreTest' --tests '*WorkspaceTerminalControlsTest' --tests '*MessageBlockParserTest' --tests '*ChatFlatListModelTest' --tests '*ChatReadingProgressStoreTest' --tests '*ChatListPreviewNavigationTest' \
+          ./gradlew :app:testCoexistNormalDebugUnitTest --tests '*Sync*' --tests '*MemoryRepositoryTest' --tests '*MemoryConsolidat*' --tests '*MemoryPromptTest' --tests '*ChatInputStateTest' --tests '*MarkdownUtilsTest' --tests '*BatchImageRotation*' --tests '*ConversationToolsTest' --tests '*SettingsStoreTest' --tests '*WorkspaceTerminalControlsTest' --tests '*MessageBlockParserTest' --tests '*ChatFlatListModelTest' --tests '*ChatMessageCotTest' --tests '*ChatReadingProgressStoreTest' --tests '*ChatListPreviewNavigationTest' \
             --max-workers=2 --no-parallel -Pkotlin.compiler.execution.strategy=in-process \
             '-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8' --stacktrace
 
@@ -188,7 +188,7 @@ jobs:
 
       - name: Test AI regressions
         run: |
-          ./gradlew :ai:testDebugUnitTest --tests '*QuotaQueryRunnerTest' --tests '*ChatCompletionsStreamDecoderNullTest' --tests '*ModelFilterTest' --tests '*AgentLoopTest' --tests '*ProviderMessageGroupingTest' --tests '*GoogleRequestMessageTest' --tests '*GoogleThinkingConfigTest' --tests '*GoogleThoughtSignaturePartTest' --tests '*ClaudeRequestMessageTest' --tests '*ClaudeThinkingReplayTest' --tests '*ClaudePromptCacheRequestTest' \
+          ./gradlew :ai:testDebugUnitTest --tests '*QuotaQueryRunnerTest' --tests '*ChatCompletionsStreamDecoderNullTest' --tests '*ResponseApiStreamDecoderTest' --tests '*ResponseApiRequestMessageTest' --tests '*StreamTraceReplayTest' --tests '*ModelFilterTest' --tests '*AgentLoopTest' --tests '*ProviderMessageGroupingTest' --tests '*GoogleRequestMessageTest' --tests '*GoogleThinkingConfigTest' --tests '*GoogleThoughtSignaturePartTest' --tests '*ClaudeRequestMessageTest' --tests '*ClaudeThinkingReplayTest' --tests '*ClaudePromptCacheRequestTest' \
             --max-workers=2 --no-parallel -Pkotlin.compiler.execution.strategy=in-process \
             '-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8' --stacktrace
 

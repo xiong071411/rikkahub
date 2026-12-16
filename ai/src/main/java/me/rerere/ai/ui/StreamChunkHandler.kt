@@ -117,7 +117,7 @@ class StreamChunkHandler(private val model: Model? = null) {
                 } else {
                     copy(parts = parts + UIMessagePart.Reasoning(
                         reasoning = "",
-                        createdAt = Clock.System.now(),
+                        createdAt = chunk.createdAt ?: Clock.System.now(),
                         finishedAt = null,
                         metadata = chunk.metadata,
                         reasoningType = chunk.reasoningType,
@@ -155,7 +155,7 @@ class StreamChunkHandler(private val model: Model? = null) {
                     copy(parts = parts.toMutableList().apply {
                         val reasoning = get(index) as UIMessagePart.Reasoning
                         set(index, reasoning.copy(
-                            finishedAt = Clock.System.now(),
+                            finishedAt = chunk.finishedAt ?: Clock.System.now(),
                             metadata = chunk.metadata ?: reasoning.metadata,
                         ))
                     })

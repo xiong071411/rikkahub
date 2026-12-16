@@ -96,16 +96,25 @@ private fun rememberReasoningState(
     val state = remember(reasoning.createdAt) {
         ReasoningState(
             scrollState = scrollState,
-            initialDuration = reasoning.finishedAt?.let { it - reasoning.createdAt }
-                ?: (Clock.System.now() - reasoning.createdAt)
+            initialDuration = reasoning.finishedAt?.let {
+                (it - reasoning.createdAt).coerceAtLeast(Duration.ZERO)
+            } ?: (Clock.System.now() - reasoning.createdAt).coerceAtLeast(Duration.ZERO)
         )
     }
 
     LaunchedEffect(reasoning.reasoning, loading) {
         if (loading) {
-            if (!state.expandState.expanded && settings.displaySetting.showThinkingContent && previewWhileLoading)
+            if (
+                !state.expandState.expanded &&
+                settings.displaySetting.showThinkingContent &&
+                previewWhileLoading &&
+                reasoning.reasoning.isNotBlank()
+            ) {
                 state.expandState = ReasoningCardState.Preview
-            scrollState.animateScrollTo(scrollState.maxValue)
+            }
+            if (reasoning.reasoning.isNotBlank()) {
+                scrollState.animateScrollTo(scrollState.maxValue)
+            }
         } else {
             if (state.expandState.expanded) {
                 state.expandState = if (settings.displaySetting.autoCloseThinking)
@@ -116,12 +125,15 @@ private fun rememberReasoningState(
         }
     }
 
-    LaunchedEffect(loading) {
-        if (loading) {
+    LaunchedEffect(loading, reasoning.createdAt, reasoning.finishedAt) {
+        val finishedAt = reasoning.finishedAt
+        if (finishedAt == null) {
             while (isActive) {
-                state.duration = (reasoning.finishedAt ?: Clock.System.now()) - reasoning.createdAt
+                state.duration = (Clock.System.now() - reasoning.createdAt).coerceAtLeast(Duration.ZERO)
                 delay(50)
             }
+        } else {
+            state.duration = (finishedAt - reasoning.createdAt).coerceAtLeast(Duration.ZERO)
         }
     }
 
@@ -214,6 +226,7 @@ fun ChainOfThoughtScope.ChatMessageReasoningStep(
     )
     val thinkingTitle = reasoning.reasoning.extractThinkingTitle()
     val showThinkingTitle = loading && thinkingTitle != null
+    val hasDisplayContent = reasoning.reasoning.isNotBlank()
     val chatFontFamily = LocalTextStyle.current.fontFamily
 
     ControlledChainOfThoughtStep(
@@ -258,16 +271,20 @@ fun ChainOfThoughtScope.ChatMessageReasoningStep(
             }
         },
         collapsedAdaptiveWidth = collapsedAdaptiveWidth,
-        contentVisible = state.expandState != ReasoningCardState.Collapsed,
-        content = {
-            ReasoningContent(
-                reasoning = reasoning,
-                assistant = assistant,
-                expandState = state.expandState,
-                scrollState = state.scrollState,
-                fadeHeight = fadeHeight,
-                loading = loading,
-            )
+        contentVisible = hasDisplayContent && state.expandState != ReasoningCardState.Collapsed,
+        content = if (hasDisplayContent) {
+            {
+                ReasoningContent(
+                    reasoning = reasoning,
+                    assistant = assistant,
+                    expandState = state.expandState,
+                    scrollState = state.scrollState,
+                    fadeHeight = fadeHeight,
+                    loading = loading,
+                )
+            }
+        } else {
+            null
         },
     )
 }
