@@ -92,6 +92,10 @@ class ChatToolFactory(
                     createSkillTools(
                         enabledSkills = assistant.enabledSkills,
                         allSkills = skillManager.listSkills(),
+                        store = SkillManagerSkillToolStore(
+                            skillManager = skillManager,
+                            assistantId = assistant.id,
+                        ),
                     )
                 )
             }

@@ -41,11 +41,13 @@ import coil3.compose.AsyncImage
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import me.rerere.ai.ui.ToolApprovalState
 import me.rerere.common.http.jsonObjectOrNull
 import me.rerere.rikkahub.ui.components.richtext.CodeHighlightText
 import me.rerere.hugeicons.HugeIcons
@@ -70,6 +72,7 @@ import me.rerere.hugeicons.stroke.VolumeHigh
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.ai.tools.MemoryToolNames
+import me.rerere.rikkahub.data.ai.tools.SkillToolNames
 import me.rerere.rikkahub.data.event.AppEvent
 import me.rerere.rikkahub.data.event.AppEventBus
 import me.rerere.rikkahub.data.repository.MemoryRepository
@@ -392,7 +395,7 @@ object TextToSpeechToolUI : ToolUIRenderer {
  * 技能调用: 标题显示技能名与路径
  */
 object UseSkillToolUI : ToolUIRenderer {
-    override val toolName: String = "use_skill"
+    override val toolName: String = SkillToolNames.USE
 
     override fun icon(context: ToolUIContext): ImageVector = HugeIcons.MagicWand01
 
@@ -401,6 +404,166 @@ object UseSkillToolUI : ToolUIRenderer {
         val skillName = context.arguments.getStringContent("name") ?: ""
         val path = context.arguments.getStringContent("path")
         return if (path != null) "Skill: $skillName / $path" else "Skill: $skillName"
+    }
+}
+
+/**
+ * 技能管理工具: 列出、读取、保存、删除技能；摘要支持点击跳转至技能详情页
+ */
+class SkillManageToolUI(override val toolName: String) : ToolUIRenderer {
+    override fun icon(context: ToolUIContext): ImageVector = when (toolName) {
+        SkillToolNames.SAVE -> HugeIcons.QuillWrite01
+        SkillToolNames.DELETE -> HugeIcons.Eraser
+        SkillToolNames.READ, SkillToolNames.LIST -> HugeIcons.Book02
+        else -> HugeIcons.MagicWand01
+    }
+
+    @Composable
+    override fun title(context: ToolUIContext): String =
+        skillToolTitle(toolName, context.arguments)
+            ?: stringResource(R.string.chat_message_tool_call_generic, toolName)
+
+    override fun hasSummary(context: ToolUIContext): Boolean = when (toolName) {
+        SkillToolNames.LIST -> context.content?.jsonObjectOrNull?.get("count")?.jsonPrimitiveOrNull?.contentOrNull != null ||
+            !context.arguments.getStringContent("name").isNullOrBlank()
+        SkillToolNames.READ, SkillToolNames.SAVE, SkillToolNames.DELETE ->
+            !context.arguments.getStringContent("name").isNullOrBlank()
+        else -> false
+    }
+
+    @Composable
+    override fun Summary(context: ToolUIContext) {
+        val navController = LocalNavController.current
+        val name = context.arguments.getStringContent("name")?.trim()?.takeIf { it.isNotEmpty() }
+        val path = context.arguments.getStringContent("path")?.trim()?.takeIf { it.isNotEmpty() }
+        val description = context.arguments.getStringContent("description")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: context.content?.jsonObjectOrNull?.get("description")?.jsonPrimitiveOrNull?.contentOrNull?.trim()
+                ?.takeIf { it.isNotEmpty() }
+        val filePaths = when (toolName) {
+            SkillToolNames.SAVE -> {
+                val fromOutput = (context.content?.jsonObjectOrNull?.get("files") as? JsonArray)
+                    ?.mapNotNull { it.jsonPrimitiveOrNull?.contentOrNull }
+                    .orEmpty()
+                if (fromOutput.isNotEmpty()) {
+                    fromOutput
+                } else {
+                    val extra = context.arguments.jsonObjectOrNull?.get("files")?.jsonObjectOrNull?.keys.orEmpty()
+                    buildList {
+                        if (context.arguments.getStringContent("body") != null ||
+                            context.arguments.getStringContent("description") != null
+                        ) {
+                            add("SKILL.md")
+                        }
+                        addAll(extra.sorted())
+                    }
+                }
+            }
+            else -> emptyList()
+        }
+        val noError = context.content?.jsonObjectOrNull?.get("error").let { it == null || it is JsonNull }
+        val canOpenDetail = !context.loading &&
+            name != null &&
+            context.tool.isExecuted &&
+            context.tool.approvalState !is ToolApprovalState.Denied &&
+            noError &&
+            !(toolName == SkillToolNames.DELETE && path == null)
+
+        when (toolName) {
+            SkillToolNames.LIST -> {
+                val count = context.content?.jsonObjectOrNull?.get("count")?.jsonPrimitiveOrNull?.contentOrNull
+                val summaryText = when {
+                    name != null -> name
+                    count != null -> "共 $count 个技能"
+                    else -> return
+                }
+                Text(
+                    text = summaryText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            SkillToolNames.READ, SkillToolNames.SAVE, SkillToolNames.DELETE -> {
+                if (name == null) return
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    val primaryText = if (path != null) "$name / $path" else name
+                    Row(
+                        modifier = Modifier
+                            .clip(MaterialTheme.shapes.small)
+                            .clickable(enabled = canOpenDetail) {
+                                navController.navigate(Screen.SkillDetail(name))
+                            }
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = primaryText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .shimmer(isLoading = context.loading),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (canOpenDetail) {
+                            Icon(
+                                imageVector = HugeIcons.ArrowRight01,
+                                contentDescription = null,
+                                modifier = Modifier.size(12.dp),
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
+                            )
+                        }
+                    }
+                    if (toolName == SkillToolNames.SAVE && !description.isNullOrBlank()) {
+                        Text(
+                            text = description,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (toolName == SkillToolNames.SAVE && filePaths.isNotEmpty()) {
+                        Text(
+                            text = filePaths.joinToString(", "),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    companion object {
+        val all = SkillToolNames.MANAGEMENT.map(::SkillManageToolUI)
+    }
+}
+
+/** 技能管理工具的标题, 聊天消息与导出图片共用; 不是技能管理工具时返回 null */
+internal fun skillToolTitle(toolName: String, arguments: JsonElement?): String? {
+    val name = arguments.getStringContent("name")?.trim()?.takeIf { it.isNotEmpty() }
+    val path = arguments.getStringContent("path")?.trim()?.takeIf { it.isNotEmpty() }
+    return when (toolName) {
+        SkillToolNames.LIST -> if (name != null) "查看技能: $name" else "列出技能"
+        SkillToolNames.READ -> when {
+            name != null && path != null -> "读取技能: $name / $path"
+            name != null -> "读取技能: $name"
+            else -> "读取技能"
+        }
+        SkillToolNames.SAVE -> if (name != null) "保存技能: $name" else "保存技能"
+        SkillToolNames.DELETE -> when {
+            name != null && path != null -> "删除技能文件: $name / $path"
+            name != null -> "删除技能: $name"
+            else -> "删除技能"
+        }
+        else -> null
     }
 }
 

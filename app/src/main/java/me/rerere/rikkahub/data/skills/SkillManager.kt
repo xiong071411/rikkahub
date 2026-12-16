@@ -5,8 +5,10 @@ import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.data.datastore.getAssistantById
 import me.rerere.rikkahub.data.files.FileFolders
 import java.io.File
+import kotlin.uuid.Uuid
 
 class SkillManager(
     private val context: Context,
@@ -59,6 +61,56 @@ class SkillManager(
 
     fun findSkill(name: String): SkillMetadata? = listSkills().firstOrNull { it.name == name }
 
+    fun findUserSkill(name: String): SkillMetadata? =
+        listSkillsIn(getSkillsDir(), builtin = false).firstOrNull { it.name == name }
+
+    fun listSkillFiles(skill: SkillMetadata): List<String> {
+        if (!skill.skillDir.isDirectory) return emptyList()
+        return skill.skillDir.walkTopDown()
+            .filter { it.isFile }
+            .map { it.relativeTo(skill.skillDir).invariantSeparatorsPath }
+            .filter { rel -> rel.split('/').none { it.startsWith('.') } }
+            .sortedWith(compareBy({ it != "SKILL.md" }, { it }))
+            .toList()
+    }
+
+    fun readAllSkillFileBytes(skill: SkillMetadata): LinkedHashMap<String, ByteArray> {
+        val result = LinkedHashMap<String, ByteArray>()
+        for (relativePath in listSkillFiles(skill)) {
+            val file = SkillPaths.resolveSkillFile(skill.skillDir, relativePath) ?: continue
+            if (file.isFile) {
+                result[relativePath] = file.readBytes()
+            }
+        }
+        return result
+    }
+
+    fun getStoredAssistantEnabledSkills(assistantId: Uuid): Set<String> =
+        settingsStore.settingsFlow.value.getAssistantById(assistantId)?.enabledSkills.orEmpty()
+
+    /**
+     * 仅更新助手持久化配置中的 enabledSkills，不改动当前进行中会话的 ConversationConfig 快照，
+     * 避免动态改写系统提示词中的 <available_skills> 而击穿提示词缓存。
+     */
+    suspend fun enableSkillForAssistant(assistantId: Uuid, skillName: String): Boolean {
+        var found = false
+        settingsStore.update { settings ->
+            val target = settings.assistants.firstOrNull { it.id == assistantId } ?: return@update settings
+            found = true
+            if (skillName in target.enabledSkills) return@update settings
+            settings.copy(
+                assistants = settings.assistants.map { assistant ->
+                    if (assistant.id == assistantId) {
+                        assistant.copy(enabledSkills = assistant.enabledSkills + skillName)
+                    } else {
+                        assistant
+                    }
+                }
+            )
+        }
+        return found
+    }
+
     private fun listBuiltinSkills(): List<SkillMetadata> {
         ensureBuiltinSkillsExtracted()
         return listSkillsIn(getBuiltinSkillsDir(), builtin = true)
@@ -90,14 +142,21 @@ class SkillManager(
         dir.deleteRecursively()
     }
 
-    // 跳过隐藏目录，如原子写入残留的 .<name>.staging.N.tmp
+    // 跳过隐藏目录（如原子写入残留的 .<name>.staging.N.tmp），并按目录名排序保证顺序稳定，
+    // 防止文件系统遍历顺序抖动导致系统提示词前缀变化、击穿提示词缓存
     private fun skillDirsIn(root: File): List<File> =
-        root.listFiles()?.filter { it.isDirectory && !it.name.startsWith(".") }.orEmpty()
+        root.listFiles()
+            ?.filter { it.isDirectory && !it.name.startsWith(".") }
+            ?.sortedBy { it.name }
+            .orEmpty()
 
-    fun saveSkill(name: String, content: String): SkillMetadata? {
+    fun saveSkill(name: String, content: String): SkillMetadata? =
+        saveSkillFiles(name, mapOf("SKILL.md" to content.toByteArray(Charsets.UTF_8)))
+
+    fun saveSkillFiles(name: String, files: Map<String, ByteArray>): SkillMetadata? {
         // 通过原子写入(staging + rename)落盘，避免直接 mkdirs 失败时
         // writeText 抛出 FileNotFoundException 导致崩溃
-        if (!saveSkillFileBytesAtomically(name, mapOf("SKILL.md" to content.toByteArray()))) {
+        if (!saveSkillFileBytesAtomically(name, files)) {
             return null
         }
         val skillDir = resolveSkillDir(name) ?: return null
@@ -153,6 +212,9 @@ class SkillManager(
         return try {
             if (!parent.exists() && !parent.mkdirs()) return false
             tempFile.writeText(content)
+            if (content.startsWith("#!")) {
+                tempFile.setExecutable(true, false)
+            }
             tempFile.renameTo(target)
         } catch (e: Exception) {
             Log.w(TAG, "saveSkillFile: Failed to save $skillName/$relativePath", e)
@@ -179,6 +241,9 @@ class SkillManager(
                 val target = SkillPaths.resolveSkillFile(stagingDir, relativePath) ?: return false
                 target.parentFile?.mkdirs()
                 target.writeBytes(content)
+                if (content.startsWithShebang()) {
+                    target.setExecutable(true, false)
+                }
             }
 
             if (!stagingDir.resolve("SKILL.md").exists()) return false
@@ -218,6 +283,9 @@ class SkillManager(
         val target = SkillPaths.resolveSkillFile(skillDir, relativePath) ?: return false
         return target.delete()
     }
+
+    private fun ByteArray.startsWithShebang(): Boolean =
+        size >= 2 && this[0] == '#'.code.toByte() && this[1] == '!'.code.toByte()
 
     private fun resolveSkillDir(skillName: String): File? {
         return SkillPaths.resolveSkillDir(getSkillsDir(), skillName)
