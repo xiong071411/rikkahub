@@ -12,6 +12,8 @@ import me.rerere.rikkahub.data.repository.FolderRepository
 import me.rerere.rikkahub.data.repository.GenMediaRepository
 import me.rerere.rikkahub.data.repository.MediaCreationRepository
 import me.rerere.rikkahub.data.repository.MemoryRepository
+import me.rerere.rikkahub.data.repository.StudyAskSessionStore
+import me.rerere.rikkahub.data.repository.StudyRepository
 import me.rerere.rikkahub.data.repository.TranslationHistoryRepository
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.data.skills.SkillManager
@@ -36,6 +38,20 @@ val repositoryModule = module {
 
     single {
         MemoryRepository(get(), get())
+    }
+
+    single {
+        StudyRepository(
+            context = get(),
+            studyDao = get(),
+            settingsStore = get(),
+            okHttpClient = get(),
+            json = get(),
+        )
+    }
+
+    single {
+        StudyAskSessionStore()
     }
 
     single {

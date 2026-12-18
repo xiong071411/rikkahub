@@ -73,6 +73,8 @@ import me.rerere.ai.ui.UIMessageAnnotation
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.isEmptyUIMessage
 import me.rerere.hugeicons.HugeIcons
+import me.rerere.hugeicons.stroke.ArrowRight01
+import me.rerere.hugeicons.stroke.Bookshelf01
 import me.rerere.hugeicons.stroke.File02
 import me.rerere.hugeicons.stroke.MusicNote03
 import me.rerere.hugeicons.stroke.Refresh01
@@ -80,6 +82,7 @@ import me.rerere.hugeicons.stroke.Video01
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.ChainOfThoughtStyle
 import me.rerere.rikkahub.Screen
+import me.rerere.rikkahub.data.db.entity.StudyQaLinkEntity
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.AssistantAffectScope
 import me.rerere.rikkahub.data.model.MessageNode
@@ -126,6 +129,7 @@ fun ChatMessage(
     onClearTranslation: (UIMessage) -> Unit = {},
     onToolApproval: ((toolCallId: String, approved: Boolean, reason: String) -> Unit)? = null,
     onToolAnswer: ((toolCallId: String, answer: String) -> Unit)? = null,
+    studyQaLink: StudyQaLinkEntity? = null,
 ) {
     val message = node.messages[node.selectIndex]
     if (message.isContextCheckpoint) {
@@ -185,6 +189,58 @@ fun ChatMessage(
                     nickname = settings.userNickname,
                     modifier = Modifier.weight(1f)
                 )
+            }
+        }
+        if (message.role == MessageRole.USER && studyQaLink != null) {
+            Surface(
+                onClick = {
+                    navController.navigate(
+                        Screen.StudyDetail(
+                            packId = studyQaLink.packId,
+                            nodeId = studyQaLink.nodeId,
+                            highlightBlockId = studyQaLink.blockId.ifBlank { null },
+                            quoteText = studyQaLink.quoteText.ifBlank { null },
+                        )
+                    )
+                },
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+                modifier = Modifier.padding(start = 24.dp),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = HugeIcons.Bookshelf01,
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp),
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                    Column(modifier = Modifier.weight(1f, fill = false)) {
+                        Text(
+                            text = studyQaLink.titlePath.ifBlank { "来自资料中心" },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            maxLines = 1,
+                        )
+                        if (studyQaLink.quoteText.isNotBlank()) {
+                            Text(
+                                text = studyQaLink.quoteText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f),
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    Icon(
+                        imageVector = HugeIcons.ArrowRight01,
+                        contentDescription = "跳回资料原位置",
+                        modifier = Modifier.size(14.dp),
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                }
             }
         }
         CompositionLocalProvider(

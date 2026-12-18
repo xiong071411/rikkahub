@@ -3,13 +3,16 @@ package me.rerere.rikkahub.ui.pages.chat
 import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -73,12 +76,15 @@ import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.ArrowLeft01
+import me.rerere.hugeicons.stroke.Bookshelf01
+import me.rerere.hugeicons.stroke.Cancel01
 import me.rerere.hugeicons.stroke.Delete01
 import me.rerere.hugeicons.stroke.LeftToRightListBullet
 import me.rerere.hugeicons.stroke.Menu03
 import me.rerere.hugeicons.stroke.MessageAdd01
 import me.rerere.hugeicons.stroke.MoreVertical
 import me.rerere.hugeicons.stroke.Share04
+import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.ChatScrollMode
 import me.rerere.rikkahub.data.datastore.Settings
@@ -500,7 +506,93 @@ private fun ChatPageContent(
                             onDismiss = { showBackgroundTasks = false },
                         )
                     }
-                    ChatInput(
+                    val currentStudyRef by vm.pendingStudyRef.collectAsStateWithLifecycle()
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        if (currentStudyRef != null) {
+                            val ref = currentStudyRef!!
+                            Surface(
+                                shape = MaterialTheme.shapes.medium,
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.9f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = HugeIcons.Bookshelf01,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "引用资料：${ref.titlePath.ifBlank { "阶段资料" }}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (ref.quoteText.isNotBlank()) {
+                                            Text(
+                                                text = ref.quoteText,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        if (!ref.attachedAssetLocalPath.isNullOrBlank()) {
+                                            Text(
+                                                text = "已附带对应示意图",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary,
+                                            )
+                                        }
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            if (currentChatModel == null) {
+                                                toaster.show("请先选择模型", type = ToastType.Error)
+                                            } else {
+                                                chatScrollAnchor.anchorNextUserMessage(conversation.messageNodes)
+                                                val prompt = if (ref.quoteText.isNotBlank()) {
+                                                    "请详细解释我引用的这部分内容，讲清前置原因、原始公式与容易出错的地方。"
+                                                } else {
+                                                    "请进一步拆解这个版块的核心内容与常见易错点。"
+                                                }
+                                                val imgPart = ref.attachedAssetLocalPath
+                                                    ?.let { java.io.File(it) }
+                                                    ?.takeIf { it.isFile }
+                                                    ?.let { UIMessagePart.Image(url = it.toURI().toString()) }
+                                                val parts = buildList<UIMessagePart> {
+                                                    if (imgPart != null) add(imgPart)
+                                                    add(UIMessagePart.Text(prompt))
+                                                }
+                                                vm.handleMessageSend(parts)
+                                            }
+                                        },
+                                    ) {
+                                        Text("直接解释")
+                                    }
+                                    IconButton(
+                                        onClick = { vm.clearPendingStudyRef() },
+                                        modifier = Modifier.size(28.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = HugeIcons.Cancel01,
+                                            contentDescription = "移除资料引用",
+                                            modifier = Modifier.size(16.dp),
+                                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        ChatInput(
                         onStartVoiceMode = onStartVoiceMode,
                         voiceState = voiceState,
                         onStopVoiceMode = vm.voiceSession::stop,
@@ -555,10 +647,12 @@ private fun ChatPageContent(
                             showFilesSheet = true
                         },
                     )
+                    }
                 }
             },
             containerColor = Color.Transparent,
         ) { innerPadding ->
+            val studyQaLinksMap by vm.studyQaLinksByMessageId.collectAsStateWithLifecycle()
             ChatList(
                 innerPadding = innerPadding,
                 conversation = conversation,
@@ -578,6 +672,7 @@ private fun ChatPageContent(
                 savedReadingProgress = savedReadingProgress,
                 resumeBannerDismissed = vm.resumeBannerDismissed,
                 userNavigationNonce = userNavigationNonce,
+                studyQaLinksByMessageId = studyQaLinksMap,
                 onReadingProgressChange = vm::updateReadingProgress,
                 onDismissResumeBanner = vm::dismissResumeBanner,
                 onToggleBlockCollapse = vm::toggleBlockCollapsed,

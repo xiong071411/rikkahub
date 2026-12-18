@@ -15,6 +15,7 @@ import me.rerere.rikkahub.data.db.dao.MediaCreationDAO
 import me.rerere.rikkahub.data.db.dao.MemoryConsolidationDAO
 import me.rerere.rikkahub.data.db.dao.MemoryDAO
 import me.rerere.rikkahub.data.db.dao.MessageNodeDAO
+import me.rerere.rikkahub.data.db.dao.StudyDAO
 import me.rerere.rikkahub.data.db.dao.SyncV2Dao
 import me.rerere.rikkahub.data.db.dao.TranslationHistoryDAO
 import me.rerere.rikkahub.data.db.dao.UsageRecordDAO
@@ -30,6 +31,11 @@ import me.rerere.rikkahub.data.db.entity.MediaCreationSessionEntity
 import me.rerere.rikkahub.data.db.entity.MemoryConsolidationEntity
 import me.rerere.rikkahub.data.db.entity.MemoryFileEntity
 import me.rerere.rikkahub.data.db.entity.MessageNodeEntity
+import me.rerere.rikkahub.data.db.entity.StudyBlockAssetEntity
+import me.rerere.rikkahub.data.db.entity.StudyBlockEntity
+import me.rerere.rikkahub.data.db.entity.StudyNodeEntity
+import me.rerere.rikkahub.data.db.entity.StudyPackEntity
+import me.rerere.rikkahub.data.db.entity.StudyQaLinkEntity
 import me.rerere.rikkahub.data.db.entity.SyncConflictEntity
 import me.rerere.rikkahub.data.db.entity.SyncEntityStateEntity
 import me.rerere.rikkahub.data.db.entity.SyncFileQueueEntity
@@ -68,8 +74,13 @@ import me.rerere.rikkahub.utils.JsonInstant
         SyncFileQueueEntity::class,
         SyncMetaEntity::class,
         me.rerere.rikkahub.data.db.entity.SyncResourceEntity::class,
+        StudyPackEntity::class,
+        StudyNodeEntity::class,
+        StudyBlockEntity::class,
+        StudyBlockAssetEntity::class,
+        StudyQaLinkEntity::class,
     ],
-    version = 36,
+    version = 37,
     autoMigrations = [
         AutoMigration(from = 1, to = 2),
         AutoMigration(from = 2, to = 3),
@@ -126,6 +137,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun syncCoverageDao(): me.rerere.rikkahub.data.db.dao.SyncCoverageDAO
 
     abstract fun syncV2Dao(): SyncV2Dao
+
+    abstract fun studyDao(): StudyDAO
 }
 
 object TokenUsageConverter {

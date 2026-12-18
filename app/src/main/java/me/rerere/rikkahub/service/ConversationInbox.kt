@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.isEmptyInputMessage
 import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.model.StudyAskDraft
 import me.rerere.rikkahub.data.model.localFileUrls
 import kotlin.uuid.Uuid
 
@@ -22,6 +23,8 @@ data class QueuedMessage(
     val isEditing: Boolean = false,
     // Optional in-memory observer; null result means the queued message was withdrawn.
     val reply: CompletableDeferred<String?>? = null,
+    // 资料中心跳转提问时携带的引用元数据；仅在内存中传递，落库后写入独立 study_qa_link 表
+    val studyAskDraft: StudyAskDraft? = null,
 ) : InboxItem
 
 /**
@@ -75,7 +78,12 @@ class ConversationInbox {
     val state = mutableState.asStateFlow()
 
     @Synchronized
-    fun enqueue(parts: List<UIMessagePart>, answer: Boolean = true, reply: CompletableDeferred<String?>? = null) {
+    fun enqueue(
+        parts: List<UIMessagePart>,
+        answer: Boolean = true,
+        reply: CompletableDeferred<String?>? = null,
+        studyAskDraft: StudyAskDraft? = null,
+    ) {
         if (parts.isEmptyInputMessage()) {
             reply?.complete(null)
             return
@@ -85,6 +93,7 @@ class ConversationInbox {
                 parts = parts.toList(),
                 answer = answer,
                 reply = reply,
+                studyAskDraft = studyAskDraft,
             ),
         )
     }

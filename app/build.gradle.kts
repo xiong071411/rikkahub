@@ -22,17 +22,29 @@ android {
         }
     }
 
+    // 支持按构建任务精准筛选 ABI：测试/Debug 任务默认仅 64 位；CI 可传 -PtargetAbis=armeabi-v7a / arm64-v8a -PincludeUniversal=false
+    val requestedAbis = providers.gradleProperty("targetAbis").orNull
+        ?.split(",")
+        ?.map { it.trim() }
+        ?.filter { it.isNotEmpty() }
+        ?.takeIf { it.isNotEmpty() }
+    val isDebugOnlyInvocation = gradle.startParameter.taskNames.isNotEmpty() &&
+        gradle.startParameter.taskNames.all { it.contains("Debug", ignoreCase = false) }
+    val effectiveAbis = requestedAbis ?: if (isDebugOnlyInvocation) listOf("arm64-v8a") else listOf("armeabi-v7a", "arm64-v8a")
+    val includeUniversal = providers.gradleProperty("includeUniversal").orNull?.toBooleanStrictOrNull()
+        ?: (requestedAbis == null && !isDebugOnlyInvocation)
+
     defaultConfig {
         applicationId = "me.rerere.rikkahub"
         minSdk = 26
         targetSdk = 37
-        versionCode = 238
-        versionName = "3.4.7"
+        versionCode = 239
+        versionName = "3.4.8"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         ndk {
-            abiFilters += listOf("armeabi-v7a", "arm64-v8a")
+            abiFilters += effectiveAbis
         }
 
         manifestPlaceholders["deepLinkScheme"] = "rikkahub"
@@ -46,8 +58,8 @@ android {
             val isBuildingBundle = gradle.startParameter.taskNames.any { it.lowercase().contains("bundle") }
             isEnable = !isBuildingBundle
             reset()
-            include("armeabi-v7a", "arm64-v8a")
-            isUniversalApk = true
+            include(*effectiveAbis.toTypedArray())
+            isUniversalApk = includeUniversal
         }
     }
 

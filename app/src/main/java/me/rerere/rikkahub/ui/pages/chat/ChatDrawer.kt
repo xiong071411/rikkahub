@@ -58,6 +58,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Bash
+import me.rerere.hugeicons.stroke.Bookshelf01
 import me.rerere.hugeicons.stroke.ChartColumn
 import me.rerere.hugeicons.stroke.ComputerTerminal01
 import me.rerere.hugeicons.stroke.Delete01
@@ -264,7 +265,10 @@ fun ChatDrawerContent(
                 }
             }
 
-            DrawerActions(navController = navController)
+            DrawerActions(
+                navController = navController,
+                currentAssistant = settings.assistants.find { it.id == settings.assistantId },
+            )
 
             Row(
                 modifier = Modifier
@@ -741,12 +745,26 @@ fun ChatDrawerContent(
 }
 
 @Composable
-private fun DrawerActions(navController: Navigator) {
+private fun DrawerActions(
+    navController: Navigator,
+    currentAssistant: Assistant?,
+) {
     val terminalSessionManager: WorkspaceTerminalSessionManager = koinInject()
     val terminalDeck by terminalSessionManager.observeDeck().collectAsStateWithLifecycle()
     val runningTerminalCount = terminalDeck.tabs.count { !it.finished }
 
     Column {
+        // 仅在当前助手开启学习模式时展示「资料中心」，避免干扰日常非学习助手
+        if (currentAssistant?.learningMemoryMode == true) {
+            DrawerEntry(
+                icon = HugeIcons.Bookshelf01,
+                text = "资料中心",
+                onClick = {
+                    navController.navigate(Screen.StudyHub(currentAssistant.id.toString()))
+                },
+            )
+        }
+
         // 历史记录入口，行尾是搜索入口
         DrawerEntry(
             icon = HugeIcons.TransactionHistory,

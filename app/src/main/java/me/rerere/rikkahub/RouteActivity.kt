@@ -153,6 +153,8 @@ import me.rerere.rikkahub.ui.pages.setting.SettingWebPage
 import me.rerere.rikkahub.ui.pages.quickstart.QuickStartPage
 import me.rerere.rikkahub.ui.pages.share.handler.ShareHandlerPage
 import me.rerere.rikkahub.ui.pages.stats.StatsPage
+import me.rerere.rikkahub.ui.pages.study.StudyDetailPage
+import me.rerere.rikkahub.ui.pages.study.StudyHubPage
 import me.rerere.rikkahub.ui.pages.translator.TranslatorPage
 import me.rerere.rikkahub.ui.pages.webview.WebViewPage
 import me.rerere.rikkahub.ui.theme.RikkahubTheme
@@ -752,6 +754,19 @@ class RouteActivity : ComponentActivity() {
                             entry<Screen.Stats> {
                                 StatsPage()
                             }
+
+                            entry<Screen.StudyHub> { key ->
+                                StudyHubPage(assistantId = key.assistantId)
+                            }
+
+                            entry<Screen.StudyDetail> { key ->
+                                StudyDetailPage(
+                                    packId = key.packId,
+                                    nodeId = key.nodeId,
+                                    highlightBlockId = key.highlightBlockId,
+                                    quoteText = key.quoteText,
+                                )
+                            }
                         }
                     )
                     if (BuildConfig.DEBUG) {
@@ -999,4 +1014,15 @@ sealed interface Screen : NavKey {
 
     @Serializable
     data object Stats : Screen
+
+    @Serializable
+    data class StudyHub(val assistantId: String? = null) : Screen
+
+    @Serializable
+    data class StudyDetail(
+        val packId: String,
+        val nodeId: String,
+        val highlightBlockId: String? = null,
+        val quoteText: String? = null,
+    ) : Screen
 }

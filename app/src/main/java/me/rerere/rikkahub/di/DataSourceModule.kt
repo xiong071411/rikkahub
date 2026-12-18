@@ -134,6 +134,10 @@ val dataSourceModule = module {
     }
 
     single {
+        get<AppDatabase>().studyDao()
+    }
+
+    single {
         me.rerere.rikkahub.data.sync.v2.SyncMutationRecorder(
             database = get(),
             syncV2Dao = get(),

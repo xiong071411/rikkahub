@@ -60,6 +60,7 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.BuildConfig
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.getAssistantById
+import me.rerere.rikkahub.data.db.entity.StudyQaLinkEntity
 import me.rerere.rikkahub.data.files.ChatReadingProgress
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
@@ -118,6 +119,7 @@ fun ChatList(
     onToolAnswer: ((toolCallId: String, answer: String) -> Unit)? = null,
     onToggleFavorite: ((MessageNode) -> Unit)? = null,
     onConversationSystemPromptChange: ((String?) -> Unit)? = null,
+    studyQaLinksByMessageId: Map<String, StudyQaLinkEntity> = emptyMap(),
 ) {
     val previewProgress = rememberPreviewSwipeProgress(previewMode)
     val scope = rememberCoroutineScope()
@@ -187,6 +189,7 @@ fun ChatList(
                 onToolAnswer = onToolAnswer,
                 onToggleFavorite = onToggleFavorite,
                 onConversationSystemPromptChange = onConversationSystemPromptChange,
+                studyQaLinksByMessageId = studyQaLinksByMessageId,
                 selectionState = selectionState,
             )
         }
@@ -268,6 +271,7 @@ private fun ChatListNormal(
     onToolAnswer: ((toolCallId: String, answer: String) -> Unit)? = null,
     onToggleFavorite: ((MessageNode) -> Unit)? = null,
     onConversationSystemPromptChange: ((String?) -> Unit)? = null,
+    studyQaLinksByMessageId: Map<String, StudyQaLinkEntity> = emptyMap(),
     selectionState: ChatSelectionState,
 ) {
     val scope = rememberCoroutineScope()
@@ -505,6 +509,7 @@ private fun ChatListNormal(
                                     onClearTranslation = onClearTranslation,
                                     onToolApproval = onToolApproval,
                                     onToolAnswer = onToolAnswer,
+                                    studyQaLink = studyQaLinksByMessageId[item.message.id.toString()],
                                     lastMessage = isLastMessageNode,
                                 )
                             }

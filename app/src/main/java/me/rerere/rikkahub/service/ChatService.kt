@@ -83,8 +83,10 @@ import me.rerere.rikkahub.data.model.withToolApproval
 import me.rerere.rikkahub.data.model.withTranslation
 import me.rerere.rikkahub.data.model.withoutConversationFields
 import me.rerere.rikkahub.data.model.withoutUnresumableToolCalls
+import me.rerere.rikkahub.data.model.StudyAskDraft
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.FolderRepository
+import me.rerere.rikkahub.data.repository.StudyRepository
 import me.rerere.rikkahub.data.sync.v2.RemoteSyncApplyContext
 import me.rerere.rikkahub.web.BadRequestException
 import me.rerere.rikkahub.web.NotFoundException
@@ -133,6 +135,7 @@ class ChatService(
     private val folderRepository: FolderRepository,
     private val backgroundShellManager: BackgroundShellManager,
     private val draftStore: ChatDraftStore,
+    private val studyRepository: StudyRepository? = null,
 ) {
     private data class UndoableDeletion(
         val conversation: Conversation,
@@ -464,13 +467,18 @@ class ChatService(
         dispatchInbox(conversationId)
     }
 
-    fun sendMessage(conversationId: Uuid, content: List<UIMessagePart>, answer: Boolean = true) {
+    fun sendMessage(
+        conversationId: Uuid,
+        content: List<UIMessagePart>,
+        answer: Boolean = true,
+        studyAskDraft: StudyAskDraft? = null,
+    ) {
         if (content.isEmptyInputMessage()) return
         val session = sessionManager.getOrCreate(conversationId)
         synchronized(session) {
             // 没有排队的用户输入时，新消息就是用户要继续的意思；等待中的通知跟着这一轮发出
             if (session.inbox.state.value.messages.isEmpty()) session.inbox.resume()
-            session.inbox.enqueue(content, answer)
+            session.inbox.enqueue(content, answer, studyAskDraft = studyAskDraft)
             dispatchInbox(conversationId)
         }
     }
@@ -538,17 +546,33 @@ class ChatService(
                 // 等待中的通知存成用户消息之前的节点：写进回复的话，重新生成时就丢了。
                 // 不回复时留在收件箱，这一轮结束后单独开一轮
                 val notices = if (queued.answer) session.inbox.takeNotices() else emptyList()
+                val userMsg = UIMessage(
+                    role = MessageRole.USER,
+                    parts = processedContent,
+                )
+                val userNode = userMsg.toMessageNode()
                 session.update {
                     it.copy(
                         messageNodes = it.messageNodes +
                             listOfNotNull(notices.takeIf { n -> n.isNotEmpty() }?.toNoticeNode()) +
-                            UIMessage(
-                                role = MessageRole.USER,
-                                parts = processedContent,
-                            ).toMessageNode(),
+                            userNode,
                     )
                 }
                 session.flush()
+                queued.studyAskDraft?.let { draft ->
+                    val repo = studyRepository
+                    if (repo != null) {
+                        appScope.launch {
+                            repo.recordQaLink(
+                                draft = draft,
+                                conversationId = conversationId.toString(),
+                                messageId = userMsg.id.toString(),
+                                nodeMsgId = userNode.id.toString(),
+                                questionPreview = userMsg.toText().take(120),
+                            )
+                        }
+                    }
+                }
                 session.submittingMessage = null
 
                 val result = if (queued.answer) runTurn(session) else null

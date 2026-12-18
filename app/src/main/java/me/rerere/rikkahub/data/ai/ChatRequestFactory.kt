@@ -57,6 +57,7 @@ import me.rerere.rikkahub.data.model.MemoryFile
 import me.rerere.rikkahub.data.model.getAssistantOf
 import me.rerere.rikkahub.data.model.getChatModelOf
 import me.rerere.rikkahub.data.repository.MemoryRepository
+import me.rerere.rikkahub.data.repository.StudyRepository
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.data.repository.memoryId
 import me.rerere.rikkahub.data.sync.engine.AttachmentHydrationManager
@@ -96,6 +97,7 @@ class ChatRequestFactory(
     templateTransformer: TemplateTransformer,
     workspaceRepository: WorkspaceRepository,
     private val attachmentHydrationManager: AttachmentHydrationManager? = null,
+    private val studyRepository: StudyRepository? = null,
 ) {
     private val inputTransformers: List<InputMessageTransformer> = listOf(
         TimeReminderTransformer,
@@ -258,7 +260,37 @@ class ChatRequestFactory(
     ): StepRequest {
         val assistant = turn.assistant
         val hiddenTools = if (historyLimitReached) conversationHistoryToolNames else emptySet()
-        val contextMessages = messages.limitContext(assistant.contextMessageLimit).withContinuationHint()
+        val rawContextMessages = messages.limitContext(assistant.contextMessageLimit).withContinuationHint()
+        // 对存在资料中心答疑引用的用户消息，仅在内存请求副本中前置隐式原文上下文，不改写持久化消息
+        val studyCtxMap = studyRepository?.let { repo ->
+            val userMsgIds = rawContextMessages
+                .asSequence()
+                .filter { it.role == MessageRole.USER }
+                .map { it.id.toString() }
+                .toSet()
+            if (userMsgIds.isEmpty()) emptyMap() else repo.buildPromptContextForMessages(turn.conversationId.toString(), userMsgIds)
+        }.orEmpty()
+        val contextMessages = if (studyCtxMap.isEmpty()) {
+            rawContextMessages
+        } else {
+            rawContextMessages.map { msg ->
+                val injected = if (msg.role == MessageRole.USER) studyCtxMap[msg.id.toString()] else null
+                if (injected.isNullOrBlank()) {
+                    msg
+                } else {
+                    val idx = msg.parts.indexOfFirst { it is UIMessagePart.Text }
+                    val updatedParts = if (idx >= 0) {
+                        msg.parts.toMutableList().apply {
+                            val orig = this[idx] as UIMessagePart.Text
+                            this[idx] = orig.copy(text = "$injected\n\n用户提问：${orig.text}")
+                        }
+                    } else {
+                        listOf(UIMessagePart.Text(injected)) + msg.parts
+                    }
+                    msg.copy(parts = updatedParts)
+                }
+            }
+        }
         // 续聊发请求前兜底拉取上下文中尚未落盘的托管历史附件（图片/文档），避免按需模式下追问报缺文件
         val hydration = attachmentHydrationManager
         if (hydration != null && hydration.canHydrateFromCloud()) {

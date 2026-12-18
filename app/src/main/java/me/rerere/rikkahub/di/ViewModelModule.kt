@@ -26,6 +26,8 @@ import me.rerere.rikkahub.ui.pages.search.SearchVM
 import me.rerere.rikkahub.ui.pages.setting.SettingVM
 import me.rerere.rikkahub.ui.pages.share.handler.ShareHandlerVM
 import me.rerere.rikkahub.ui.pages.stats.StatsVM
+import me.rerere.rikkahub.ui.pages.study.StudyDetailVM
+import me.rerere.rikkahub.ui.pages.study.StudyHubVM
 import me.rerere.rikkahub.ui.pages.translator.TranslatorVM
 import org.koin.core.module.dsl.viewModel
 import org.koin.core.module.dsl.viewModelOf
@@ -47,6 +49,8 @@ val viewModelModule = module {
             draftStore = get(),
             readingProgressStore = get(),
             appScope = get(),
+            studyRepository = get(),
+            studyAskSessionStore = get(),
         )
     }
     viewModelOf(::ChatDrawerVM)
@@ -118,4 +122,19 @@ val viewModelModule = module {
     viewModelOf(::FavoriteVM)
     viewModelOf(::SearchVM)
     viewModelOf(::StatsVM)
+    viewModel<StudyHubVM> {
+        StudyHubVM(
+            assistantId = it.getOrNull(),
+            studyRepository = get(),
+            json = get(),
+        )
+    }
+    viewModel<StudyDetailVM> { params ->
+        StudyDetailVM(
+            packId = params[0],
+            nodeId = params[1],
+            studyRepository = get(),
+            studyAskSessionStore = get(),
+        )
+    }
 }

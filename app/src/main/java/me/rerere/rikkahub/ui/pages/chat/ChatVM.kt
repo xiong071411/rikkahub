@@ -56,7 +56,11 @@ import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.NodeFavoriteTarget
 import me.rerere.rikkahub.data.model.getAssistantOf
 import me.rerere.rikkahub.data.model.getChatModelOf
+import me.rerere.rikkahub.data.db.entity.StudyQaLinkEntity
+import me.rerere.rikkahub.data.model.StudyAskDraft
 import me.rerere.rikkahub.data.repository.FavoriteRepository
+import me.rerere.rikkahub.data.repository.StudyAskSessionStore
+import me.rerere.rikkahub.data.repository.StudyRepository
 import me.rerere.rikkahub.service.BackgroundShellManager
 import me.rerere.rikkahub.service.BackgroundShellTask
 import me.rerere.rikkahub.service.ChatError
@@ -106,6 +110,8 @@ class ChatVM(
     private val draftStore: ChatDraftStore,
     private val readingProgressStore: ChatReadingProgressStore,
     private val appScope: AppScope,
+    private val studyRepository: StudyRepository? = null,
+    private val studyAskSessionStore: StudyAskSessionStore? = null,
 ) : ViewModel() {
     private val _conversationId: Uuid = Uuid.parse(id)
     val conversation: StateFlow<Conversation> = chatService.getConversationFlow(_conversationId)
@@ -429,20 +435,49 @@ class ChatVM(
             UiState.Loading,
         )
 
+    // 当前会话关联的资料中心答疑标记（messageId -> link），支持点击气泡上方卡片跳回原版块
+    val studyQaLinksByMessageId: StateFlow<Map<String, StudyQaLinkEntity>> =
+        studyRepository
+            ?.observeQaLinksByConversation(_conversationId.toString())
+            ?.map { list -> list.associateBy { it.messageId } }
+            ?.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+            ?: MutableStateFlow(emptyMap())
+
+    // 来自资料中心「问 AI」的待提问引用草稿，仅对当前目标会话生效
+    val pendingStudyRef: StateFlow<StudyAskDraft?> =
+        studyAskSessionStore
+            ?.pendingDraft
+            ?.map { draft -> draft?.takeIf { it.targetConversationId == _conversationId.toString() } }
+            ?.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+            ?: MutableStateFlow(null)
+
+    init {
+        studyRepository?.let { repo ->
+            viewModelScope.launch {
+                repo.refreshConversationQaLinks(_conversationId.toString())
+            }
+        }
+    }
+
+    fun clearPendingStudyRef() {
+        studyAskSessionStore?.clearIfMatches(_conversationId.toString())
+    }
+
     /**
      * 处理消息发送
      *
      * @param content 消息内容
      * @param answer 是否触发消息生成，如果为false，则仅添加消息到消息列表中
      */
-    fun handleMessageSend(content: List<UIMessagePart>,answer: Boolean = true) {
+    fun handleMessageSend(content: List<UIMessagePart>, answer: Boolean = true) {
         if (content.isEmptyInputMessage()) return
         analytics.logEvent("ai_send_message", null)
         // 发送新消息时收起旧断点提示并清空旧断点
         resumeBannerDismissed = true
         updateReadingProgress(null)
 
-        chatService.sendMessage(_conversationId, content, answer)
+        val studyDraft = studyAskSessionStore?.consumeForConversation(_conversationId.toString())
+        chatService.sendMessage(_conversationId, content, answer, studyAskDraft = studyDraft)
     }
 
     fun handleMessageEdit(parts: List<UIMessagePart>, messageId: Uuid) {

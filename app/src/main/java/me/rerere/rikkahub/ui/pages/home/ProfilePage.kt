@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.graphics.shapes.RoundedPolygon
 import me.rerere.hugeicons.HugeIcons
+import me.rerere.hugeicons.stroke.Bookshelf01
 import me.rerere.hugeicons.stroke.ChartColumn
 import me.rerere.hugeicons.stroke.Image02
 import me.rerere.hugeicons.stroke.ImageToVideo
@@ -150,7 +151,15 @@ fun ProfilePage(vm: ProfileVM = koinViewModel()) {
         }
 
         item(key = "tools") {
+            val currentAssistant = settings.assistants.find { it.id == settings.assistantId }
             CardGroup(title = { Text(stringResource(R.string.profile_page_tools)) }) {
+                if (currentAssistant?.learningMemoryMode == true) {
+                    item(
+                        onClick = { navController.navigate(Screen.StudyHub(currentAssistant.id.toString())) },
+                        leadingContent = { CardGroupIcon(HugeIcons.Bookshelf01) },
+                        headlineContent = { Text("资料中心") },
+                    )
+                }
                 entry(HugeIcons.ImageToVideo, labelRes = R.string.media_creation_title) {
                     navController.navigate(Screen.MediaCreationSessions)
                 }

@@ -137,6 +137,7 @@ val appModule = module {
             templateTransformer = get(),
             workspaceRepository = get(),
             attachmentHydrationManager = get(),
+            studyRepository = get(),
         )
     }
 
@@ -156,6 +157,7 @@ val appModule = module {
             folderRepository = get(),
             backgroundShellManager = get(),
             draftStore = get(),
+            studyRepository = get(),
         )
     }
 

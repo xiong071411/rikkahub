@@ -158,16 +158,16 @@ jobs:
           find /tmp/simple-build-armeabi-v7a -name "libsimple.so" -exec cp {} app/src/main/jniLibs/armeabi-v7a/ \;
           ls -la app/src/main/jniLibs/armeabi-v7a/libsimple.so
 
-      - name: Test app sync, image rotation and settings recovery
+      - name: Test app sync, study hub, image rotation and settings recovery
         run: |
           chmod +x gradlew
-          ./gradlew :app:testCoexistNormalDebugUnitTest --tests '*Sync*' --tests '*MemoryRepositoryTest' --tests '*MemoryConsolidat*' --tests '*MemoryPromptTest' --tests '*MemoryToolsTest' --tests '*ChatInputStateTest' --tests '*MarkdownUtilsTest' --tests '*BatchImageRotation*' --tests '*ConversationToolsTest' --tests '*SettingsStoreTest' --tests '*WorkspaceTerminalControlsTest' --tests '*MessageBlockParserTest' --tests '*ChatFlatListModelTest' --tests '*ChatMessageCotTest' --tests '*ChatReadingProgressStoreTest' --tests '*ChatListPreviewNavigationTest' \
+          ./gradlew :app:testCoexistNormalDebugUnitTest -PtargetAbis=arm64-v8a -PincludeUniversal=false --tests '*Sync*' --tests '*Study*' --tests '*MemoryRepositoryTest' --tests '*MemoryConsolidat*' --tests '*MemoryPromptTest' --tests '*MemoryToolsTest' --tests '*ChatInputStateTest' --tests '*MarkdownUtilsTest' --tests '*BatchImageRotation*' --tests '*ConversationToolsTest' --tests '*SettingsStoreTest' --tests '*WorkspaceTerminalControlsTest' --tests '*MessageBlockParserTest' --tests '*ChatFlatListModelTest' --tests '*ChatMessageCotTest' --tests '*ChatReadingProgressStoreTest' --tests '*ChatListPreviewNavigationTest' \
             --max-workers=2 --no-parallel -Pkotlin.compiler.execution.strategy=in-process \
             '-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8' --stacktrace
 
       - name: Compile FTS instrumentation regressions
         run: |
-          ./gradlew :app:compileCoexistNormalDebugAndroidTestKotlin \
+          ./gradlew :app:compileCoexistNormalDebugAndroidTestKotlin -PtargetAbis=arm64-v8a -PincludeUniversal=false \
             --max-workers=2 --no-parallel -Pkotlin.compiler.execution.strategy=in-process \
             '-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8' --stacktrace
 
@@ -192,9 +192,16 @@ jobs:
             --max-workers=2 --no-parallel -Pkotlin.compiler.execution.strategy=in-process \
             '-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8' --stacktrace
 
-      - name: Build all ARM release variants
+      - name: Build targeted ARM release variants
         run: |
-          ./gradlew assembleGithubRelease assembleCoexistRelease assembleCoexistNormalRelease \
+          # 50% 微缩版（手表专用）：仅构建 32 位 armeabi-v7a
+          ./gradlew assembleGithubRelease assembleCoexistRelease \
+            -PtargetAbis=armeabi-v7a -PincludeUniversal=false \
+            --max-workers=2 --no-parallel -Pkotlin.compiler.execution.strategy=in-process \
+            '-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8' --stacktrace
+          # 100% 原比例共存版（手机专用）：仅构建 64 位 arm64-v8a
+          ./gradlew assembleCoexistNormalRelease \
+            -PtargetAbis=arm64-v8a -PincludeUniversal=false \
             --max-workers=2 --no-parallel -Pkotlin.compiler.execution.strategy=in-process \
             '-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8' --stacktrace
 

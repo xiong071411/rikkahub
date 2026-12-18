@@ -16,19 +16,27 @@ PACKAGES = {
     "coexist": "me.rerere.rikkahub.coexist",
     "coexistNormal": "me.rerere.rikkahub.coexist.normal",
 }
-ABIS = ("armeabi-v7a", "arm64-v8a", "universal")
+EXPECTED_MATRIX = {
+    "github": ("armeabi-v7a",),
+    "coexist": ("armeabi-v7a",),
+    "coexistNormal": ("arm64-v8a",),
+}
 
 
 def verify(root: Path, build_tools: Path, version_code: int, version_name: str, commit: str = "unknown") -> list[dict]:
     aapt = build_tools / ("aapt2.exe" if (build_tools / "aapt2.exe").exists() else "aapt2")
     signer = build_tools / "lib/apksigner.jar"
-    records, dex_hashes = [], {}
-    expected_files = {f"app-{flavor}-{abi}-release.apk" for flavor in PACKAGES for abi in ABIS}
+    records = []
+    expected_files = {
+        f"app-{flavor}-{abi}-release.apk"
+        for flavor, abis in EXPECTED_MATRIX.items()
+        for abi in abis
+    }
     actual_files = {apk.name for flavor in PACKAGES for apk in (root / flavor / "release").glob("*.apk")}
     if actual_files != expected_files:
         raise ValueError(f"发布包集合不匹配：缺少 {sorted(expected_files - actual_files)}，多出 {sorted(actual_files - expected_files)}")
     for flavor, package in PACKAGES.items():
-        for abi in ABIS:
+        for abi in EXPECTED_MATRIX[flavor]:
             filename = f"app-{flavor}-{abi}-release.apk"
             source = Path(flavor) / "release" / filename
             apk = root / source
@@ -47,7 +55,7 @@ def verify(root: Path, build_tools: Path, version_code: int, version_name: str, 
             with zipfile.ZipFile(apk) as archive:
                 names = archive.namelist()
                 actual_abis = {name.split("/")[1] for name in names if name.startswith("lib/") and name.endswith(".so")}
-                expected_abis = set(ABIS[:-1]) if abi == "universal" else {abi}
+                expected_abis = {"armeabi-v7a", "arm64-v8a"} if abi == "universal" else {abi}
                 if actual_abis != expected_abis:
                     raise ValueError(f"架构不匹配：{source}: {actual_abis}")
                 for native_abi in expected_abis:
@@ -83,7 +91,9 @@ def verify(root: Path, build_tools: Path, version_code: int, version_name: str, 
                     raise ValueError(f"缺少聊天记录检索限额：{source}")
                 if not any("支持双指捏合 / 双击局部放大".encode("utf-8") in data for data in dex):
                     raise ValueError(f"缺少全屏局部放大交互代码：{source}")
-                dex_hashes[(flavor, abi)] = [hashlib.sha256(data).hexdigest() for data in dex]
+                for marker in (b"study_qa_link", b"/api/sync/v2/study/"):
+                    if not any(marker in data for data in dex):
+                        raise ValueError(f"缺少资料中心实现：{source}: {marker.decode()}")
             record = {
                 "source": source.as_posix(), "filename": filename, "flavor": flavor, "abi": abi,
                 "package": package, "versionCode": version_code, "versionName": version_name,
@@ -93,10 +103,6 @@ def verify(root: Path, build_tools: Path, version_code: int, version_name: str, 
             }
             records.append(record)
             print(f"VERIFIED {filename} version={version_code} signature=matched", flush=True)
-    for flavor in PACKAGES:
-        for abi in ABIS[:-1]:
-            if dex_hashes[(flavor, abi)] != dex_hashes[(flavor, "universal")]:
-                raise ValueError(f"同变体拆分包与通用包代码不同：{flavor}/{abi}")
     return records
 
 
