@@ -44,7 +44,7 @@ private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 /**
  * 资料中心数据仓库：
  * - 以本地 Room 缓存支撑离线秒开与手表流畅滚动；
- * - 通过 Sync V2 Bearer Token 与云端 /api/sync/v2/study/* 通道增量同步文本与按需下载图片资产；
+ * - 通过 Sync V2 Bearer Token 与云端 /api/sync/v2/study/ 接口增量同步文本与按需下载图片资产；
  * - 所有答疑关联关系独立保存在 study_qa_link，不污染 UIMessage.parts 或 Sync V2 语义哈希。
  */
 class StudyRepository(
