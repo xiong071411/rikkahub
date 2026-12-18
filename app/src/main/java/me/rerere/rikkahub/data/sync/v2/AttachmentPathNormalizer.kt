@@ -26,6 +26,7 @@ object AttachmentPathNormalizer {
         "avatar/",
         "images/",
         "tool_outputs/",
+        "study_assets/",
     )
 
     private val ANDROID_FILES_PREFIX_REGEX = Regex(

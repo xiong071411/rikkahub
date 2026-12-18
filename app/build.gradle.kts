@@ -33,6 +33,8 @@ android {
     val effectiveAbis = requestedAbis ?: if (isDebugOnlyInvocation) listOf("arm64-v8a") else listOf("armeabi-v7a", "arm64-v8a")
     val includeUniversal = providers.gradleProperty("includeUniversal").orNull?.toBooleanStrictOrNull()
         ?: (requestedAbis == null && !isDebugOnlyInvocation)
+    // AppBundle tasks usually contain "bundle" in their name
+    val isBuildingBundle = gradle.startParameter.taskNames.any { it.lowercase().contains("bundle") }
 
     defaultConfig {
         applicationId = "me.rerere.rikkahub"
@@ -43,8 +45,11 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        ndk {
-            abiFilters += effectiveAbis
+        // AGP 禁止在启用 splits.abi 且关闭 universal APK 时同时设置 defaultConfig.ndk.abiFilters
+        if (isBuildingBundle || includeUniversal) {
+            ndk {
+                abiFilters += effectiveAbis
+            }
         }
 
         manifestPlaceholders["deepLinkScheme"] = "rikkahub"
@@ -53,9 +58,6 @@ android {
 
     splits {
         abi {
-            // AppBundle tasks usually contain "bundle" in their name
-            //noinspection WrongGradleMethod
-            val isBuildingBundle = gradle.startParameter.taskNames.any { it.lowercase().contains("bundle") }
             isEnable = !isBuildingBundle
             reset()
             include(*effectiveAbis.toTypedArray())
