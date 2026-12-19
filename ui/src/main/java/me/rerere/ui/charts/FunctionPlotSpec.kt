@@ -59,6 +59,9 @@ class FunctionPlotFunction internal constructor(
 }
 
 @Immutable
+data class FunctionPoint(val x: Double, val y: Double, val label: String?)
+
+@Immutable
 class FunctionPlotSpec internal constructor(
     val title: String?,
     val xMin: Double,
@@ -68,6 +71,7 @@ class FunctionPlotSpec internal constructor(
     val xTicks: List<FunctionPlotTick>,
     val yTicks: List<FunctionPlotTick>,
     val functions: List<FunctionPlotFunction>,
+    val points: List<FunctionPoint> = emptyList(),
 ) {
     companion object {
         /** Parses the bounded JSON format used by `function-plot` Markdown fences. */
@@ -103,6 +107,13 @@ class FunctionPlotSpec internal constructor(
                 xTicks = root["xTicks"]?.let(::parseTicks).orEmpty(),
                 yTicks = root["yTicks"]?.let(::parseTicks).orEmpty(),
                 functions = functions,
+                points = (root["points"] as? JsonArray)?.also { require(it.size <= 16) }?.map { point ->
+                    val obj = point as JsonObject
+                    val x = parseConstant(obj.getValue("x"))
+                    val y = parseConstant(obj.getValue("y"))
+                    require(x.isFinite() && y.isFinite() && abs(x) <= MAX_RANGE_MAGNITUDE && abs(y) <= MAX_RANGE_MAGNITUDE)
+                    FunctionPoint(x, y, obj.string("label")?.take(40))
+                }.orEmpty(),
             )
         }.getOrNull()
     }

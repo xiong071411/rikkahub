@@ -129,6 +129,8 @@ class AutoSyncCoordinatorTest {
         )
         coordinator.startObserversForTest()
 
+        // SharedFlow 没有 replay，等观察者真正订阅后再发首个事件，避免 CI 线程调度导致测试丢信号。
+        awaitCondition { mutations.subscriptionCount.value > 0 }
         // 触发第 1 轮本地修改同步并阻塞在同步中
         mutations.emit(Unit)
         withTimeout(3_000L) { firstSyncStarted.await() }

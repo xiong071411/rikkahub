@@ -30,9 +30,13 @@ export function preProcess(source: string): string {
     if (end) {
       if (marker !== end) continue;
       const body = source.slice(start + open.length, at);
-      if (body.trim() && (open === "\\(" || open === "\\[" || open === "$$")) {
+      if (body.trim() && (open === "\\(" || open === "\\[" || open === "$$" || (open === "$" && body.includes("|")))) {
         result += source.slice(pos,start);
-        if (open === "\\(") result += "$" + body + "$";
+        if (open === "\\(" || open === "$") {
+          // GFM splits table cells before KaTeX sees absolute-value bars.
+          const math = body.replace(/\\\||\|/g, bar => bar.length === 2 ? "\\Vert " : "\\vert ");
+          result += "$" + math + "$";
+        }
         else {
           // Display delimiters must be on separate lines for remark-math.
           const before = source.slice(source.lastIndexOf("\n",start-1)+1, start);

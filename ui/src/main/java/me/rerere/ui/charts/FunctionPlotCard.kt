@@ -56,6 +56,7 @@ private data class FunctionPlotGeometry(
     val xTicks: List<PlotTick>,
     val yTicks: List<PlotTick>,
     val samples: List<CurveSamples>,
+    val points: List<FunctionPoint>,
 )
 
 /** Renders a sampled function graph from a bounded, non-executable mathematical expression spec. */
@@ -215,6 +216,20 @@ private fun FunctionPlotGraph(
                     style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
                 )
             }
+            geometry.points.forEach { point ->
+                if (point.x in geometry.xScale.min..geometry.xScale.max && point.y in geometry.yScale.min..geometry.yScale.max) {
+                    val center = Offset(xToPx(point.x), yToPx(point.y))
+                    drawLine(gridColor, center, Offset(center.x, xAxisY), 1.dp.toPx())
+                    drawLine(gridColor, center, Offset(yAxisX, center.y), 1.dp.toPx())
+                    drawCircle(colors.first(), 3.dp.toPx(), center)
+                    point.label?.let {
+                        val layout = textMeasurer.measure(it, labelStyle, maxLines = 1)
+                        val x = (center.x + gap).coerceAtMost(plot.right - layout.size.width).coerceAtLeast(plot.left)
+                        val y = (center.y - layout.size.height - gap).coerceAtLeast(plot.top)
+                        drawText(layout, topLeft = Offset(x, y))
+                    }
+                }
+            }
         }
     }
 }
@@ -274,6 +289,7 @@ private fun FunctionPlotSpec.buildGeometry(): FunctionPlotGeometry {
         xTicks = selectedTicks(xTicks, autoXTicks, xScale.min, xScale.max),
         yTicks = selectedTicks(yTicks, autoYTicks, yScale.min, yScale.max),
         samples = samples,
+        points = points,
     )
 }
 
