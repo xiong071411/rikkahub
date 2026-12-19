@@ -8,6 +8,15 @@ import org.junit.Test
 
 class ChemicalStructureSpecTest {
     @Test
+    fun teachingViewCountsEveryCarbonOfTheExamMolecule() {
+        val spec = ChemicalMoleculeSpec("CCC1(C)OC1([H])CCC(CC)=C([H])CC([H])(C)C(C)=C([H])C(=O)OC", null)
+        val graph = buildChemicalMoleculeDiagram(spec)
+        assertEquals(32, graph.atoms.sumOf { it.hydrogens })
+        assertEquals(mapOf("CH₃" to 6, "CH₂" to 5, "CH" to 4, "C" to 4),
+            graph.atoms.filter { it.symbol == "C" }.groupingBy { it.shortLabel }.eachCount())
+    }
+
+    @Test
     fun teachingDiagramRestoresHydrogensAndCarbonLabels() {
         listOf("CCC" to 8, "CCO" to 6, "COC" to 6, "C=C" to 4, "C#C" to 2, "c1ccccc1" to 6,
             "[H]C([H])([H])C([H])([H])C([H])([H])[H]" to 8).forEach { (smiles, hydrogens) ->

@@ -58,7 +58,10 @@ data class VisualDiagramSpec(
             require(sourceElements.isNotEmpty() && sourceElements.size <= MAX_ELEMENTS)
             val elements = mutableListOf<VisualDiagramElement>()
             sourceElements.forEach { element ->
-                val group = runCatching { expandDiagram(element as JsonObject, width, height) }.getOrNull()
+                val group = runCatching {
+                    val raw = element as JsonObject
+                    expandDiagram(if ("version" in root) raw else legacyElement(raw), width, height)
+                }.getOrNull()
                 if (group != null) elements.addAll(group)
                 require(elements.size <= 512)
             }
@@ -541,4 +544,42 @@ private fun expandDiagram(o: JsonObject, w: Float, h: Float): List<VisualDiagram
             if (element is VisualDiagramElement.Segment) label((element.from + element.to) * .5f - Pt(0f,5f))
         }
     }
+}
+
+// Older Web answers used drawing-canvas coordinates and arbitrary hex colors.
+// Normalize geometry only in memory and keep theme-safe contrast in both modes.
+private fun legacyElement(raw: JsonObject): JsonObject {
+    val out = raw.toMutableMap()
+    fun alias(key: String, source: String) {
+        if (key !in raw) raw[source]?.let { out[key] = it }
+    }
+    fun pair(key: String, x: String, y: String) {
+        if (key !in raw && x in raw && y in raw) out[key] = JsonArray(listOf(raw.getValue(x), raw.getValue(y)))
+    }
+    when (raw.string("type")) {
+        "line", "arrow" -> {
+            pair("from", "x1", "y1")
+            pair("to", "x2", "y2")
+        }
+        "rect" -> {
+            alias("width", "w")
+            alias("height", "h")
+        }
+        "text" -> pair("at", "x", "y")
+    }
+    if (raw.string("fill")?.startsWith("#") == true) out["fill"] = JsonPrimitive("surface")
+    val stroke = raw.string("stroke") ?: raw.string("color")
+    if (stroke?.startsWith("#") == true && stroke.length == 7) {
+        val rgb = stroke.drop(1).toIntOrNull(16) ?: 0
+        val r = rgb shr 16
+        val g = (rgb shr 8) and 255
+        val b = rgb and 255
+        out["color"] = JsonPrimitive(when {
+            maxOf(r,g,b) - minOf(r,g,b) < 48 -> "text"
+            b > r && b > g -> "blue"
+            g > r && g > b -> "green"
+            else -> "orange"
+        })
+    }
+    return JsonObject(out)
 }

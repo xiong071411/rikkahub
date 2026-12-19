@@ -22,7 +22,8 @@ internal fun ChemicalMoleculeDiagram.teachingView(
     highlight: Set<Int>,
     rotation: Int,
 ): ChemicalMoleculeDiagram {
-    if (mode == "original" || repeatBounds != null) return this
+    if (mode == "original") return this
+    if (repeatBounds != null) return linearRepeatUnit()
     val full = mode == "expanded" || (mode != "condensed" && atoms.count { it.symbol != "H" } <= 6)
     val straight = atoms.size <= 6 && bonds.size == atoms.size - 1 && bonds.all {
         abs(it.start - it.end) == 1 && it.stereo == ChemicalBondStereo.NONE
@@ -111,4 +112,22 @@ internal fun ChemicalMoleculeDiagram.teachingView(
     }
     return copy(atoms = displayAtoms, bonds = edges, primitives = ink,
         width = coords.maxOf { it.x } + 32f, height = coords.maxOf { it.y } + 32f)
+}
+
+// Terminal carbons have one external bond each. A finite alkane would add
+// two spurious hydrogens. Retain OCL's depiction for non-linear repeat units.
+private fun ChemicalMoleculeDiagram.linearRepeatUnit(): ChemicalMoleculeDiagram {
+    if (atoms.size < 2 || bonds.size != atoms.size - 1 ||
+        atoms.any { it.symbol != "C" || it.fullLabel != "C" } ||
+        bonds.any { abs(it.start - it.end) != 1 || it.order != 1 }
+    ) return this
+    val ink = mutableListOf<ChemicalDrawPrimitive>()
+    val lastX = 52f + (atoms.size - 1) * 72f
+    atoms.indices.forEach { i ->
+        val x = 52f + i * 72f
+        ink.add(ChemicalDrawPrimitive.Text(x, 34f, "CH₂", 0, 18f))
+        if (i > 0) ink.add(ChemicalDrawPrimitive.Line(x-52f, 34f, x-20f, 34f, 0, 2f, false))
+    }
+    return copy(primitives = ink, width = lastX + 68f, height = 68f,
+        repeatBounds = ChemicalRepeatBounds(14f,54f,Offset(32f,34f),Offset(lastX+20f,34f)))
 }
