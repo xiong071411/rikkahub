@@ -6,8 +6,10 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -19,8 +21,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -34,9 +38,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.surfaceColorAtElevation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -58,7 +64,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.ArrowDown01
+import me.rerere.hugeicons.stroke.ArrowDownDouble
 import me.rerere.hugeicons.stroke.ArrowRight01
+import me.rerere.hugeicons.stroke.ArrowUp01
+import me.rerere.hugeicons.stroke.ArrowUpDouble
+import me.rerere.hugeicons.stroke.Book02
 import me.rerere.hugeicons.stroke.BubbleChatQuestion
 import me.rerere.hugeicons.stroke.Cancel01
 import me.rerere.hugeicons.stroke.Copy01
@@ -74,8 +84,10 @@ import me.rerere.rikkahub.ui.components.richtext.MarkdownBlock
 import me.rerere.rikkahub.ui.components.richtext.SelectableContent
 import me.rerere.rikkahub.ui.components.richtext.ZoomableAsyncImage
 import me.rerere.rikkahub.ui.context.LocalNavController
+import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.utils.navigateToChatPage
 import me.rerere.rikkahub.utils.readClipboardText
+import me.rerere.ui.toast.ToastType
 import org.koin.androidx.compose.koinViewModel
 import org.koin.core.parameter.parametersOf
 import java.io.File
@@ -91,13 +103,48 @@ fun StudyDetailPage(
 ) {
     val navController = LocalNavController.current
     val context = LocalContext.current
+    val toaster = LocalToaster.current
     val scope = rememberCoroutineScope()
     val state by vm.uiState.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
 
     var showRawSheet by remember { mutableStateOf(false) }
+    var showOutlineSheet by remember { mutableStateOf(false) }
     var qaPickerLinks by remember { mutableStateOf<List<StudyQaLinkEntity>>(emptyList()) }
     var activeHighlightBlockId by remember(highlightBlockId) { mutableStateOf(highlightBlockId) }
+    val showQuickPager by remember {
+        derivedStateOf {
+            listState.canScrollForward || listState.canScrollBackward || state.blocks.size > 1
+        }
+    }
+
+    fun jumpToQaLinkSafely(link: StudyQaLinkEntity) {
+        scope.launch {
+            if (!vm.conversationExists(link.conversationId)) {
+                vm.cleanupDeadConversation(link.conversationId)
+                toaster.show("原答疑对话已删除", type = ToastType.Error)
+                return@launch
+            }
+            val convUuid = runCatching { Uuid.parse(link.conversationId) }.getOrNull() ?: return@launch
+            val nodeUuid = link.nodeMsgId.takeIf { it.isNotBlank() }?.let { runCatching { Uuid.parse(it) }.getOrNull() }
+            navigateToChatPage(navController, chatId = convUuid, nodeId = nodeUuid)
+        }
+    }
+
+    fun jumpToBlockIndex(blockIndex: Int, blockId: String) {
+        scope.launch {
+            val baseOffset = if (state.children.isNotEmpty()) 2 else 1
+            val targetIdx = (baseOffset + blockIndex)
+                .coerceAtMost((listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0))
+                .coerceAtLeast(0)
+            runCatching { listState.animateScrollToItem(targetIdx) }
+            activeHighlightBlockId = blockId
+            delay(1800L)
+            if (activeHighlightBlockId == blockId) {
+                activeHighlightBlockId = null
+            }
+        }
+    }
 
     // 捕获划词选区工具条状态，用于提供悬浮「针对选中内容问 AI」操作条
     var activeSelectionCopy by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -233,12 +280,15 @@ fun StudyDetailPage(
             return@Scaffold
         }
 
-        LazyColumn(
-            state = listState,
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+        ) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             // 面包屑与来源信息
@@ -363,10 +413,7 @@ fun StudyDetailPage(
                     },
                     onClickQaLinks = { links ->
                         if (links.size == 1) {
-                            val link = links.first()
-                            val convUuid = runCatching { Uuid.parse(link.conversationId) }.getOrNull() ?: return@StudyBlockCard
-                            val nodeUuid = link.nodeMsgId.takeIf { it.isNotBlank() }?.let { runCatching { Uuid.parse(it) }.getOrNull() }
-                            navigateToChatPage(navController, chatId = convUuid, nodeId = nodeUuid)
+                            jumpToQaLinkSafely(links.first())
                         } else {
                             qaPickerLinks = links
                         }
@@ -391,6 +438,103 @@ fun StudyDetailPage(
             }
 
             item { Spacer(Modifier.height(24.dp)) }
+        }
+
+        // 屏幕左侧浮动定位与智能翻页栏（长块内先步进翻屏约 80% 视口，到头再切上/下一块）
+        StudyLeftQuickPager(
+            show = showQuickPager,
+            listState = listState,
+            onOpenOutline = { showOutlineSheet = true },
+        )
+        }
+    }
+
+    // 本页小节目录快跳弹窗
+    if (showOutlineSheet) {
+        ModalBottomSheet(onDismissRequest = { showOutlineSheet = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = state.node?.title ?: "本页目录",
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (state.children.isNotEmpty()) {
+                        items(state.children, key = { "child_${it.id}" }) { child ->
+                            Surface(
+                                onClick = {
+                                    showOutlineSheet = false
+                                    navController.navigate(Screen.StudyDetail(packId = packId, nodeId = child.id))
+                                },
+                                shape = MaterialTheme.shapes.medium,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = child.title,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Icon(HugeIcons.ArrowRight01, contentDescription = null, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                    }
+                    items(state.blocks.size, key = { "blk_${state.blocks[it].id}" }) { idx ->
+                        val block = state.blocks[idx]
+                        val qaCnt = state.qaLinksByBlock[block.id]?.size ?: 0
+                        Surface(
+                            onClick = {
+                                showOutlineSheet = false
+                                jumpToBlockIndex(idx, block.id)
+                            },
+                            shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = "${idx + 1}. ${block.title.ifBlank { block.plainText.take(24).ifBlank { "内容块" } }}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (qaCnt > 0) {
+                                    Text(
+                                        text = "答疑 $qaCnt",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+            }
         }
     }
 
@@ -436,10 +580,9 @@ fun StudyDetailPage(
                 qaPickerLinks.forEach { link ->
                     Surface(
                         onClick = {
+                            val target = link
                             qaPickerLinks = emptyList()
-                            val convUuid = runCatching { Uuid.parse(link.conversationId) }.getOrNull() ?: return@Surface
-                            val nodeUuid = link.nodeMsgId.takeIf { it.isNotBlank() }?.let { runCatching { Uuid.parse(it) }.getOrNull() }
-                            navigateToChatPage(navController, chatId = convUuid, nodeId = nodeUuid)
+                            jumpToQaLinkSafely(target)
                         },
                         shape = MaterialTheme.shapes.medium,
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -768,5 +911,126 @@ private class StudySelectionToolbar(
     override fun hide() {
         onSelectionHide()
         delegate.hide()
+    }
+}
+
+/**
+ * 屏幕左侧浮动快速定位翻页栏（对齐主聊天 MessageJumper 视觉风格，兼顾手表 50% 缩放点击面积）。
+ * - 单点上/下：若当前长块在目标方向仍有超过 25% 视口高度的未读部分，先平滑步进约 80% 视口；否则跳上/下一块。
+ */
+@Composable
+private fun BoxScope.StudyLeftQuickPager(
+    show: Boolean,
+    listState: LazyListState,
+    onOpenOutline: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    AnimatedVisibility(
+        visible = show,
+        modifier = Modifier
+            .align(Alignment.CenterStart)
+            .padding(start = 6.dp),
+        enter = fadeIn(),
+        exit = fadeOut(),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            val btnColor = MaterialTheme.colorScheme.surfaceColorAtElevation(4.dp).copy(alpha = 0.68f)
+            Surface(
+                onClick = { scope.launch { listState.scrollToItem(0) } },
+                shape = CircleShape,
+                tonalElevation = 3.dp,
+                color = btnColor,
+            ) {
+                Icon(
+                    imageVector = HugeIcons.ArrowUpDouble,
+                    contentDescription = "回到顶部",
+                    modifier = Modifier.padding(5.dp).size(18.dp),
+                )
+            }
+            Surface(
+                onClick = {
+                    scope.launch {
+                        val info = listState.layoutInfo
+                        val viewportH = (info.viewportEndOffset - info.viewportStartOffset).coerceAtLeast(1)
+                        val firstVis = info.visibleItemsInfo.firstOrNull()
+                        if (firstVis != null && -firstVis.offset > viewportH * 0.25f) {
+                            listState.animateScrollBy(-(viewportH * 0.8f))
+                        } else {
+                            val prev = (listState.firstVisibleItemIndex - 1).coerceAtLeast(0)
+                            listState.animateScrollToItem(prev)
+                        }
+                    }
+                },
+                shape = CircleShape,
+                tonalElevation = 3.dp,
+                color = btnColor,
+            ) {
+                Icon(
+                    imageVector = HugeIcons.ArrowUp01,
+                    contentDescription = "上一屏/上一块",
+                    modifier = Modifier.padding(5.dp).size(18.dp),
+                )
+            }
+            Surface(
+                onClick = onOpenOutline,
+                shape = CircleShape,
+                tonalElevation = 3.dp,
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.82f),
+            ) {
+                Icon(
+                    imageVector = HugeIcons.Book02,
+                    contentDescription = "本页小节目录",
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.padding(5.dp).size(18.dp),
+                )
+            }
+            Surface(
+                onClick = {
+                    scope.launch {
+                        val info = listState.layoutInfo
+                        val viewportH = (info.viewportEndOffset - info.viewportStartOffset).coerceAtLeast(1)
+                        val firstVis = info.visibleItemsInfo.firstOrNull()
+                        val remainingInFirst = if (firstVis != null) {
+                            (firstVis.offset + firstVis.size) - info.viewportEndOffset
+                        } else {
+                            0
+                        }
+                        if (firstVis != null && remainingInFirst > viewportH * 0.25f) {
+                            listState.animateScrollBy(viewportH * 0.8f)
+                        } else {
+                            val lastIdx = (info.totalItemsCount - 1).coerceAtLeast(0)
+                            val next = (listState.firstVisibleItemIndex + 1).coerceAtMost(lastIdx)
+                            listState.animateScrollToItem(next)
+                        }
+                    }
+                },
+                shape = CircleShape,
+                tonalElevation = 3.dp,
+                color = btnColor,
+            ) {
+                Icon(
+                    imageVector = HugeIcons.ArrowDown01,
+                    contentDescription = "下一屏/下一块",
+                    modifier = Modifier.padding(5.dp).size(18.dp),
+                )
+            }
+            Surface(
+                onClick = {
+                    scope.launch {
+                        val lastIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                        listState.scrollToItem(lastIdx)
+                    }
+                },
+                shape = CircleShape,
+                tonalElevation = 3.dp,
+                color = btnColor,
+            ) {
+                Icon(
+                    imageVector = HugeIcons.ArrowDownDouble,
+                    contentDescription = "跳到底部",
+                    modifier = Modifier.padding(5.dp).size(18.dp),
+                )
+            }
+        }
     }
 }

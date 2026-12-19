@@ -92,6 +92,15 @@ class StudyDetailVM(
     suspend fun ensureAssetLocalFile(asset: StudyBlockAssetEntity): File? =
         studyRepository.ensureAssetLocalFile(asset)
 
+    suspend fun conversationExists(conversationId: String): Boolean =
+        studyRepository.conversationExists(conversationId)
+
+    fun cleanupDeadConversation(conversationId: String) {
+        viewModelScope.launch {
+            studyRepository.cleanupForDeletedConversation(conversationId, pushRemote = true)
+        }
+    }
+
     /** 准备一步直达问 AI 的目标会话 ID 与引用草稿（默认复用本期/学科专属会话）。 */
     suspend fun prepareAskAi(
         blockId: String,

@@ -76,6 +76,7 @@ import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.ArrowLeft01
+import me.rerere.hugeicons.stroke.ArrowRight01
 import me.rerere.hugeicons.stroke.Bookshelf01
 import me.rerere.hugeicons.stroke.Cancel01
 import me.rerere.hugeicons.stroke.Delete01
@@ -86,6 +87,7 @@ import me.rerere.hugeicons.stroke.MoreVertical
 import me.rerere.hugeicons.stroke.Share04
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.datastore.ChatScrollMode
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.findProvider
@@ -511,6 +513,17 @@ private fun ChatPageContent(
                         if (currentStudyRef != null) {
                             val ref = currentStudyRef!!
                             Surface(
+                                // 点击卡片主体跳回原资料位置并保留当前草稿与待发送引用，方便核对后继续提问
+                                onClick = {
+                                    navController.navigate(
+                                        Screen.StudyDetail(
+                                            packId = ref.packId,
+                                            nodeId = ref.nodeId,
+                                            highlightBlockId = ref.blockId.ifBlank { null },
+                                            quoteText = ref.quoteText.ifBlank { null },
+                                        )
+                                    )
+                                },
                                 shape = MaterialTheme.shapes.medium,
                                 color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.9f),
                                 modifier = Modifier
@@ -529,13 +542,25 @@ private fun ChatPageContent(
                                         tint = MaterialTheme.colorScheme.onSecondaryContainer,
                                     )
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = "引用资料：${ref.titlePath.ifBlank { "阶段资料" }}",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
+                                        Row(
+                                            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Text(
+                                                text = "引用资料：${ref.titlePath.ifBlank { "阶段资料" }}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false),
+                                            )
+                                            Icon(
+                                                imageVector = HugeIcons.ArrowRight01,
+                                                contentDescription = "点击跳回原资料",
+                                                modifier = Modifier.size(13.dp),
+                                                tint = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.72f),
+                                            )
+                                        }
                                         if (ref.quoteText.isNotBlank()) {
                                             Text(
                                                 text = ref.quoteText,

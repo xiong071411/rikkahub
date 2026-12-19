@@ -83,10 +83,25 @@ interface StudyDAO {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAssets(assets: List<StudyBlockAssetEntity>)
 
-    @Query("SELECT * FROM study_qa_link WHERE packId = :packId ORDER BY createdAt DESC")
+    // 仅展示所属会话仍存在的答疑标记：删除整个会话立即隐藏，若撤销恢复则无损还原
+    @Query(
+        """
+        SELECT * FROM study_qa_link
+        WHERE packId = :packId
+          AND EXISTS (SELECT 1 FROM ConversationEntity c WHERE c.id = study_qa_link.conversationId)
+        ORDER BY createdAt DESC
+        """,
+    )
     fun observeQaLinksByPack(packId: String): Flow<List<StudyQaLinkEntity>>
 
-    @Query("SELECT * FROM study_qa_link WHERE nodeId = :nodeId ORDER BY createdAt DESC")
+    @Query(
+        """
+        SELECT * FROM study_qa_link
+        WHERE nodeId = :nodeId
+          AND EXISTS (SELECT 1 FROM ConversationEntity c WHERE c.id = study_qa_link.conversationId)
+        ORDER BY createdAt DESC
+        """,
+    )
     fun observeQaLinksByNode(nodeId: String): Flow<List<StudyQaLinkEntity>>
 
     @Query("SELECT * FROM study_qa_link WHERE conversationId = :conversationId ORDER BY createdAt DESC")
@@ -104,6 +119,15 @@ interface StudyDAO {
     @Query("DELETE FROM study_qa_link WHERE id = :linkId")
     suspend fun deleteQaLinkById(linkId: String)
 
+    @Query("DELETE FROM study_qa_link WHERE conversationId = :conversationId")
+    suspend fun deleteQaLinksByConversation(conversationId: String)
+
+    @Query("DELETE FROM study_qa_link WHERE packId = :packId")
+    suspend fun deleteQaLinksByPack(packId: String)
+
+    @Query("SELECT COUNT(*) FROM study_qa_link WHERE packId = :packId AND EXISTS (SELECT 1 FROM ConversationEntity c WHERE c.id = study_qa_link.conversationId)")
+    suspend fun countActiveQaLinksByPack(packId: String): Int
+
     @Query(
         """
         SELECT b.* FROM study_block b
@@ -119,7 +143,7 @@ interface StudyDAO {
     suspend fun searchBlocksLocal(query: String, limit: Int = 40): List<StudyBlockEntity>
 
     /**
-     * 原子替换某期资料包的结构与内容块；保留本地既有答疑标记并合并远端标记。
+     * 原子替换某期资料包的结构、内容块与远端答疑标记，确保云端已清理的失效标记同步移除。
      */
     @Transaction
     suspend fun replacePackBundle(
@@ -133,6 +157,7 @@ interface StudyDAO {
         deleteNodesByPack(pack.id)
         deleteBlocksByPack(pack.id)
         deleteAssetsByPack(pack.id)
+        deleteQaLinksByPack(pack.id)
         if (nodes.isNotEmpty()) insertNodes(nodes)
         if (blocks.isNotEmpty()) insertBlocks(blocks)
         if (assets.isNotEmpty()) insertAssets(assets)

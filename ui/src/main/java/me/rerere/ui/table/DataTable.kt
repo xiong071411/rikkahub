@@ -141,11 +141,11 @@ fun DataTable(
 
             // ---------- 列宽拉伸：内容较窄时按比例铺满视口宽度 ----------
             val naturalWidth = colWidths.sum()
-            if (stretchToFillWidth &&
+            val stretched = stretchToFillWidth &&
                 viewportMaxWidth != Constraints.Infinity &&
                 viewportMaxWidth > naturalWidth &&
                 naturalWidth > 0
-            ) {
+            if (stretched) {
                 val extra = viewportMaxWidth - naturalWidth
                 var distributed = 0
                 for (c in 0 until columnCount) {
@@ -159,7 +159,7 @@ fun DataTable(
                 }
             }
 
-            // ---------- 第二阶段：固定列宽 + 统一行高重新测量 ----------
+            // ---------- 第二阶段：按最终列宽测量（拉伸后必须重算行高，避免旧窄列高行高残留大片空白） ----------
             fun constraintsFor(colWidth: Int, minH: Int): Constraints {
                 val safeColWidth = colWidth.coerceAtLeast(0)
                 val safeMinH = minH.coerceAtLeast(0)
@@ -171,40 +171,126 @@ fun DataTable(
                 )
             }
 
-            val headerPlaceables = Array(columnCount) { c ->
-                val measurables = subcompose("h2_$c") {
-                    CellBox(
-                        padding = cellPadding,
-                        border = cellBorder,
-                        background = headerBackground,
-                        alignment = columnAlignments.getOrNull(c) ?: cellAlignment
-                    ) {
-                        headers.getOrNull(c)?.invoke()
-                    }
-                }
-                measurables.first().measure(constraintsFor(colWidths[c], headerHeight))
-            }
+            val headerPlaceables: Array<Placeable>
+            val bodyPlaceables: Array<Placeable>
+            val finalHeaderHeight: Int
+            val finalRowHeights: IntArray
 
-            val bodyPlaceables = Array(rowCount * columnCount) { i ->
-                val r = i / columnCount
-                val c = i % columnCount
-                val bg =
-                    if (zebraStriping && r % 2 == 1) surfaceContainer else Color.Transparent
-                val measurables = subcompose("b2_${r}_$c") {
-                    CellBox(
-                        padding = cellPadding,
-                        border = cellBorder,
-                        background = bg,
-                        alignment = bodyCellAlignment?.invoke(r, c) ?: columnAlignments.getOrNull(c) ?: cellAlignment
-                    ) {
-                        rows[r].getOrNull(c)?.invoke()
+            if (stretched) {
+                val headerP2 = Array(columnCount) { c ->
+                    val measurables = subcompose("h2_$c") {
+                        CellBox(
+                            padding = cellPadding,
+                            border = cellBorder,
+                            background = headerBackground,
+                            alignment = columnAlignments.getOrNull(c) ?: cellAlignment
+                        ) {
+                            headers.getOrNull(c)?.invoke()
+                        }
+                    }
+                    measurables.first().measure(constraintsFor(colWidths[c], 0))
+                }
+                val bodyP2 = Array(rowCount * columnCount) { i ->
+                    val r = i / columnCount
+                    val c = i % columnCount
+                    val bg = if (zebraStriping && r % 2 == 1) surfaceContainer else Color.Transparent
+                    val measurables = subcompose("b2_${r}_$c") {
+                        CellBox(
+                            padding = cellPadding,
+                            border = cellBorder,
+                            background = bg,
+                            alignment = bodyCellAlignment?.invoke(r, c) ?: columnAlignments.getOrNull(c) ?: cellAlignment
+                        ) {
+                            rows[r].getOrNull(c)?.invoke()
+                        }
+                    }
+                    measurables.first().measure(constraintsFor(colWidths[c], 0))
+                }
+                finalHeaderHeight = headerP2.maxOfOrNull { it.height } ?: 0
+                finalRowHeights = IntArray(rowCount) { r ->
+                    var h = 0
+                    for (c in 0 until columnCount) {
+                        h = max(h, bodyP2[r * columnCount + c].height)
+                    }
+                    h
+                }
+                // 仅对低于本行真实最大高度的单元格拉齐边框；单列表格天然相等，无需额外重测
+                headerPlaceables = Array(columnCount) { c ->
+                    val measured = headerP2[c]
+                    if (measured.height == finalHeaderHeight) {
+                        measured
+                    } else {
+                        val measurables = subcompose("h3_$c") {
+                            CellBox(
+                                padding = cellPadding,
+                                border = cellBorder,
+                                background = headerBackground,
+                                alignment = columnAlignments.getOrNull(c) ?: cellAlignment
+                            ) {
+                                headers.getOrNull(c)?.invoke()
+                            }
+                        }
+                        measurables.first().measure(constraintsFor(colWidths[c], finalHeaderHeight))
                     }
                 }
-                measurables.first().measure(constraintsFor(colWidths[c], rowHeights[r]))
+                bodyPlaceables = Array(rowCount * columnCount) { i ->
+                    val r = i / columnCount
+                    val c = i % columnCount
+                    val measured = bodyP2[i]
+                    val targetH = finalRowHeights[r]
+                    if (measured.height == targetH) {
+                        measured
+                    } else {
+                        val bg = if (zebraStriping && r % 2 == 1) surfaceContainer else Color.Transparent
+                        val measurables = subcompose("b3_${r}_$c") {
+                            CellBox(
+                                padding = cellPadding,
+                                border = cellBorder,
+                                background = bg,
+                                alignment = bodyCellAlignment?.invoke(r, c) ?: columnAlignments.getOrNull(c) ?: cellAlignment
+                            ) {
+                                rows[r].getOrNull(c)?.invoke()
+                            }
+                        }
+                        measurables.first().measure(constraintsFor(colWidths[c], targetH))
+                    }
+                }
+            } else {
+                finalHeaderHeight = headerHeight
+                finalRowHeights = rowHeights
+                headerPlaceables = Array(columnCount) { c ->
+                    val measurables = subcompose("h2_$c") {
+                        CellBox(
+                            padding = cellPadding,
+                            border = cellBorder,
+                            background = headerBackground,
+                            alignment = columnAlignments.getOrNull(c) ?: cellAlignment
+                        ) {
+                            headers.getOrNull(c)?.invoke()
+                        }
+                    }
+                    measurables.first().measure(constraintsFor(colWidths[c], finalHeaderHeight))
+                }
+                bodyPlaceables = Array(rowCount * columnCount) { i ->
+                    val r = i / columnCount
+                    val c = i % columnCount
+                    val bg = if (zebraStriping && r % 2 == 1) surfaceContainer else Color.Transparent
+                    val measurables = subcompose("b2_${r}_$c") {
+                        CellBox(
+                            padding = cellPadding,
+                            border = cellBorder,
+                            background = bg,
+                            alignment = bodyCellAlignment?.invoke(r, c) ?: columnAlignments.getOrNull(c) ?: cellAlignment
+                        ) {
+                            rows[r].getOrNull(c)?.invoke()
+                        }
+                    }
+                    measurables.first().measure(constraintsFor(colWidths[c], finalRowHeights[r]))
+                }
             }
 
             val tableWidth = colWidths.sum()
-            val tableHeight = headerHeight + rowHeights.sum()
+            val tableHeight = finalHeaderHeight + finalRowHeights.sum()
             val finalWidth = tableWidth.coerceIn(constraints.minWidth, constraints.maxWidth)
             val finalHeight = tableHeight.coerceIn(constraints.minHeight, constraints.maxHeight)
 
@@ -215,14 +301,14 @@ fun DataTable(
                     headerPlaceables[c].placeRelative(x, 0)
                     x += colWidths[c]
                 }
-                var y = headerHeight
+                var y = finalHeaderHeight
                 for (r in 0 until rowCount) {
                     x = 0
                     for (c in 0 until columnCount) {
                         bodyPlaceables[r * columnCount + c].placeRelative(x, y)
                         x += colWidths[c]
                     }
-                    y += rowHeights[r]
+                    y += finalRowHeights[r]
                 }
             }
             }

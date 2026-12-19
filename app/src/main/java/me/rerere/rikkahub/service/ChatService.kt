@@ -1448,6 +1448,12 @@ class ChatService(
      */
     suspend fun deleteConversation(conversationId: Uuid) {
         deleteConversationInternal(conversationId, preserveFilesForUndo = false)
+        // 直接永久删除时立即清理该会话关联的资料中心答疑标记（撤销删除模式在窗口期满后才清理）
+        studyRepository?.let { repo ->
+            appScope.launch {
+                repo.cleanupForDeletedConversation(conversationId.toString(), pushRemote = true)
+            }
+        }
     }
 
     /** 历史页单条滑动删除暂存附件，Snackbar 撤销窗口结束后再清理。 */
@@ -1486,6 +1492,7 @@ class ChatService(
             delay(UNDO_DELETE_FILE_RETENTION_MS)
             if (undoableDeletions.remove(conversation.id, deletion)) {
                 filesManager.deleteChatFiles(conversation.files)
+                studyRepository?.cleanupForDeletedConversation(conversation.id.toString(), pushRemote = true)
             }
         }
     }
@@ -1494,6 +1501,11 @@ class ChatService(
         val deletion = undoableDeletions.remove(conversationId) ?: return
         deletion.cleanupJob?.cancel()
         filesManager.deleteChatFiles(deletion.conversation.files)
+        studyRepository?.let { repo ->
+            appScope.launch {
+                repo.cleanupForDeletedConversation(conversationId.toString(), pushRemote = true)
+            }
+        }
     }
 
     /** 撤销历史页的单条删除；若会话已重新创建，保留新会话，避免覆盖新消息。 */
@@ -1570,6 +1582,12 @@ class ChatService(
             previous?.let { filesManager.deleteChatFiles(it.files) }
         }
         sessionManager.removeIfIdle(session)
+        // Sync V2 远端删除落地：仅清理本地标记，不再反向推送远端
+        studyRepository?.let { repo ->
+            appScope.launch {
+                repo.cleanupForDeletedConversation(conversationId.toString(), pushRemote = false)
+            }
+        }
     }
 
     suspend fun deleteConversationsOfAssistant(assistantId: Uuid) {

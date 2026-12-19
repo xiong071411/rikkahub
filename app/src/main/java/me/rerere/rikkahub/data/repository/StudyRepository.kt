@@ -10,6 +10,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.data.db.dao.ConversationDAO
 import me.rerere.rikkahub.data.db.dao.StudyDAO
 import me.rerere.rikkahub.data.db.entity.StudyBlockAssetEntity
 import me.rerere.rikkahub.data.db.entity.StudyBlockEntity
@@ -53,6 +54,7 @@ class StudyRepository(
     private val settingsStore: SettingsStore,
     private val okHttpClient: OkHttpClient,
     private val json: Json,
+    private val conversationDao: ConversationDAO? = null,
 ) {
     private val studyJson = Json(json) {
         ignoreUnknownKeys = true
@@ -211,8 +213,58 @@ class StudyRepository(
         }
     }
 
+    suspend fun conversationExists(conversationId: String): Boolean = withContext(Dispatchers.IO) {
+        if (conversationId.isBlank()) return@withContext false
+        conversationDao?.existsById(conversationId) ?: true
+    }
+
     /**
-     * 解析本期的专属答疑会话 ID（拍板 1.A）：优先复用学科/整期绑定会话，传 createNew=true 时强制新建。
+     * 仅在整个会话被永久删除时调用：清理本地 study_qa_link、解绑已失效的默认/学科会话，
+     * 并在 pushRemote=true 时同步通知服务端清理。单删 AI 回答或单条消息绝不调用此方法。
+     */
+    suspend fun cleanupForDeletedConversation(
+        conversationId: String,
+        pushRemote: Boolean = true,
+    ) = withContext(Dispatchers.IO) {
+        if (conversationId.isBlank()) return@withContext
+        studyDao.deleteQaLinksByConversation(conversationId)
+        studyDao.getAllPacks().forEach { pack ->
+            val subjectMap = runCatching {
+                studyJson.decodeFromString<Map<String, String>>(pack.subjectConversationsJson)
+            }.getOrDefault(emptyMap())
+            val cleanedMap = subjectMap.filterValues { it != conversationId }
+            val nextDefault = if (pack.defaultConversationId == conversationId) "" else pack.defaultConversationId
+            val nextCount = studyDao.countActiveQaLinksByPack(pack.id)
+            if (nextDefault != pack.defaultConversationId || cleanedMap.size != subjectMap.size || nextCount != pack.qaCount) {
+                studyDao.upsertPack(
+                    pack.copy(
+                        defaultConversationId = nextDefault,
+                        subjectConversationsJson = studyJson.encodeToString(cleanedMap),
+                        qaCount = nextCount,
+                    )
+                )
+            }
+        }
+        if (!pushRemote) return@withContext
+        val (base, token) = syncCredentials() ?: return@withContext
+        runCatching {
+            val req = Request.Builder()
+                .url("$base/api/sync/v2/study/qa-links?conversationId=${URLEncoder.encode(conversationId, "UTF-8")}")
+                .header("Authorization", "Bearer $token")
+                .delete()
+                .build()
+            okHttpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    Log.w(TAG, "cleanupForDeletedConversation remote returned ${resp.code}")
+                }
+            }
+        }.onFailure {
+            Log.w(TAG, "cleanupForDeletedConversation remote push failed", it)
+        }
+    }
+
+    /**
+     * 解析本期的专属答疑会话 ID（拍板 1.A）：优先复用学科/整期绑定会话，若原会话已删除则自动新建。
      */
     suspend fun resolveQaConversationId(
         packId: String,
@@ -227,7 +279,7 @@ class StudyRepository(
         val existing = subject.trim().takeIf { it.isNotEmpty() }?.let { subjectMap[it] }
             ?.takeIf { it.isNotBlank() }
             ?: pack.defaultConversationId.takeIf { it.isNotBlank() }
-        if (existing != null) {
+        if (existing != null && (conversationDao?.existsById(existing) != false)) {
             existing to false
         } else {
             Uuid.random().toString() to true

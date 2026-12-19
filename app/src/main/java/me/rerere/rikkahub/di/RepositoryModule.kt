@@ -47,6 +47,7 @@ val repositoryModule = module {
             settingsStore = get(),
             okHttpClient = get(),
             json = get(),
+            conversationDao = get(),
         )
     }
 
