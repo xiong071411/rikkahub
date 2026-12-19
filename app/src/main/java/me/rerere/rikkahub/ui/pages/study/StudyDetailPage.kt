@@ -42,6 +42,7 @@ import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -109,6 +110,7 @@ import me.rerere.rikkahub.ui.components.richtext.ZoomableAsyncImage
 import me.rerere.rikkahub.ui.context.LocalNavController
 import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.ui.context.LocalToaster
+import me.rerere.rikkahub.ui.theme.ChatFontProvider
 import me.rerere.rikkahub.ui.theme.CustomColors
 import me.rerere.rikkahub.utils.navigateToChatPage
 import me.rerere.ui.toast.ToastType
@@ -154,6 +156,9 @@ fun StudyDetailPage(
         isRecentScroll && !listState.isScrollInProgress && settings.displaySetting.showMessageJumper && canScrollContent
     val jumperOnLeft = settings.displaySetting.messageJumperOnLeft
     val showReturnToChat = fromChat && navController.hasChatInBackStack()
+
+    ChatFontProvider(displaySetting = settings.displaySetting) {
+    val textScale = rememberStudyTextScale(settings.displaySetting)
 
     // 对齐聊天页 MessageJumper：仅滚动停顿后的 1.5s 内显示，点击翻页键自动续期，避免常驻遮挡正文
     LaunchedEffect(listState.isScrollInProgress, jumperInteractNonce) {
@@ -444,7 +449,7 @@ fun StudyDetailPage(
                 ) {
                     Text(
                         text = state.errorMessage ?: "未找到该资料节点或尚未同步",
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = textScale.chrome(MaterialTheme.typography.bodyMedium),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -494,7 +499,7 @@ fun StudyDetailPage(
                     ) {
                         Text(
                             text = "资料中心",
-                            style = MaterialTheme.typography.labelSmall,
+                            style = textScale.chrome(MaterialTheme.typography.labelSmall),
                             color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier
                                 .clip(MaterialTheme.shapes.extraSmall)
@@ -511,13 +516,13 @@ fun StudyDetailPage(
                         state.breadcrumbs.forEachIndexed { idx, crumb ->
                             Text(
                                 text = "›",
-                                style = MaterialTheme.typography.labelSmall,
+                                style = textScale.chrome(MaterialTheme.typography.labelSmall),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             val isCurrent = idx == state.breadcrumbs.lastIndex
                             Text(
                                 text = crumb.title,
-                                style = MaterialTheme.typography.labelSmall,
+                                style = textScale.chrome(MaterialTheme.typography.labelSmall),
                                 color = if (isCurrent) {
                                     MaterialTheme.colorScheme.onSurfaceVariant
                                 } else {
@@ -548,13 +553,14 @@ fun StudyDetailPage(
                     state.node?.subtitle?.takeIf { it.isNotBlank() }?.let { sub ->
                         Text(
                             text = sub,
-                            style = MaterialTheme.typography.bodySmall,
+                            style = textScale.chrome(MaterialTheme.typography.bodySmall),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     if (state.nodeDiagrams.isEmpty() && nodeLevelQaLinks.isNotEmpty()) {
                         QaLinksBadge(
                             label = "本节已答疑 ${nodeLevelQaLinks.size} 次 · 点此回看",
+                            textScale = textScale,
                             onClick = {
                                 if (nodeLevelQaLinks.size == 1) {
                                     jumpToQaLinkSafely(nodeLevelQaLinks.first())
@@ -572,7 +578,8 @@ fun StudyDetailPage(
                         ) {
                             Text(
                                 text = "定位引用：$quoteText",
-                                style = MaterialTheme.typography.bodySmall,
+                                // 定位引用属于正文片段，跟随聊天正文字号
+                                style = textScale.body(MaterialTheme.typography.bodySmall),
                                 color = MaterialTheme.colorScheme.onTertiaryContainer,
                                 maxLines = 3,
                                 overflow = TextOverflow.Ellipsis,
@@ -589,7 +596,7 @@ fun StudyDetailPage(
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
                             text = "下级版块",
-                            style = MaterialTheme.typography.labelMedium,
+                            style = textScale.chrome(MaterialTheme.typography.labelMedium),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         state.children.forEach { child ->
@@ -613,11 +620,14 @@ fun StudyDetailPage(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(text = child.title, style = MaterialTheme.typography.bodyMedium)
+                                        Text(
+                                            text = child.title,
+                                            style = textScale.chrome(MaterialTheme.typography.bodyMedium),
+                                        )
                                         if (child.summary.isNotBlank()) {
                                             Text(
                                                 text = child.summary,
-                                                style = MaterialTheme.typography.bodySmall,
+                                                style = textScale.chrome(MaterialTheme.typography.bodySmall),
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
@@ -657,6 +667,7 @@ fun StudyDetailPage(
                     rawAssets = state.blockRawAssets[block.id].orEmpty(),
                     qaLinks = state.qaLinksByBlock[block.id].orEmpty(),
                     highlighted = activeHighlightBlockId == block.id,
+                    textScale = textScale,
                     textToolbar = blockToolbar,
                     resolveAssetFile = vm::ensureAssetLocalFile,
                     onAskBlock = { createNew ->
@@ -692,10 +703,15 @@ fun StudyDetailPage(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text("本节示意图", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                            Text(
+                                text = "本节示意图",
+                                style = textScale.chrome(MaterialTheme.typography.titleSmall),
+                                modifier = Modifier.weight(1f),
+                            )
                             if (nodeLevelQaLinks.isNotEmpty()) {
                                 QaLinksBadge(
                                     label = "本节已答疑 ${nodeLevelQaLinks.size} 次 · 回看",
+                                    textScale = textScale,
                                     onClick = {
                                         if (nodeLevelQaLinks.size == 1) {
                                             jumpToQaLinkSafely(nodeLevelQaLinks.first())
@@ -709,6 +725,7 @@ fun StudyDetailPage(
                         state.nodeDiagrams.forEach { asset ->
                             StudyAssetPreviewCard(
                                 asset = asset,
+                                textScale = textScale,
                                 resolveAssetFile = vm::ensureAssetLocalFile,
                                 onAsk = { launchAskAi(blockId = "", quote = asset.caption, attachedAsset = asset) },
                             )
@@ -745,7 +762,7 @@ fun StudyDetailPage(
             ) {
                 Text(
                     text = state.node?.title ?: "本页目录",
-                    style = MaterialTheme.typography.titleMedium,
+                    style = textScale.chrome(MaterialTheme.typography.titleMedium),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -779,7 +796,7 @@ fun StudyDetailPage(
                                 ) {
                                     Text(
                                         text = child.title,
-                                        style = MaterialTheme.typography.bodyMedium,
+                                        style = textScale.chrome(MaterialTheme.typography.bodyMedium),
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f),
@@ -808,7 +825,7 @@ fun StudyDetailPage(
                             ) {
                                 Text(
                                     text = "${idx + 1}. ${block.title.ifBlank { block.plainText.take(24).ifBlank { "内容块" } }}",
-                                    style = MaterialTheme.typography.bodyMedium,
+                                    style = textScale.chrome(MaterialTheme.typography.bodyMedium),
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
@@ -838,7 +855,10 @@ fun StudyDetailPage(
                     .padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text("本节关联原始资料（${state.nodeRawAssets.size} 张）", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    text = "本节关联原始资料（${state.nodeRawAssets.size} 张）",
+                    style = textScale.chrome(MaterialTheme.typography.titleMedium),
+                )
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -848,6 +868,7 @@ fun StudyDetailPage(
                     items(state.nodeRawAssets, key = { it.id }) { asset ->
                         StudyAssetPreviewCard(
                             asset = asset,
+                            textScale = textScale,
                             resolveAssetFile = vm::ensureAssetLocalFile,
                             onAsk = null,
                         )
@@ -867,7 +888,10 @@ fun StudyDetailPage(
                     .padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text("选择要回看的答疑记录", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    text = "选择要回看的答疑记录",
+                    style = textScale.chrome(MaterialTheme.typography.titleMedium),
+                )
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -894,14 +918,15 @@ fun StudyDetailPage(
                             ) {
                                 Text(
                                     text = link.questionPreview.ifBlank { "答疑提问" },
-                                    style = MaterialTheme.typography.bodyMedium,
+                                    style = textScale.chrome(MaterialTheme.typography.bodyMedium),
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 if (link.quoteText.isNotBlank()) {
                                     Text(
                                         text = "引用：${link.quoteText}",
-                                        style = MaterialTheme.typography.bodySmall,
+                                        // 引用原文属于正文片段，跟随聊天正文字号
+                                        style = textScale.body(MaterialTheme.typography.bodySmall),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -915,6 +940,7 @@ fun StudyDetailPage(
             }
         }
     }
+    }
 }
 
 @Composable
@@ -924,6 +950,7 @@ private fun StudyBlockCard(
     rawAssets: List<StudyBlockAssetEntity>,
     qaLinks: List<StudyQaLinkEntity>,
     highlighted: Boolean,
+    textScale: StudyTextScale,
     textToolbar: TextToolbar,
     resolveAssetFile: suspend (StudyBlockAssetEntity) -> File?,
     onAskBlock: (createNew: Boolean) -> Unit,
@@ -956,7 +983,7 @@ private fun StudyBlockCard(
             ) {
                 Text(
                     text = block.title.ifBlank { "内容详情" },
-                    style = MaterialTheme.typography.titleSmall,
+                    style = textScale.chrome(MaterialTheme.typography.titleSmall),
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f),
                 )
@@ -1005,7 +1032,14 @@ private fun StudyBlockCard(
             }
 
             if (block.contentMd.isNotBlank()) {
-                CompositionLocalProvider(LocalTextToolbar provides textToolbar) {
+                val baseBodyStyle = LocalTextStyle.current
+                val markdownBodyStyle = textScale.body(
+                    if (baseBodyStyle.fontSize.isSp) baseBodyStyle else MaterialTheme.typography.bodyLarge,
+                )
+                CompositionLocalProvider(
+                    LocalTextStyle provides markdownBodyStyle,
+                    LocalTextToolbar provides textToolbar,
+                ) {
                     SelectableContent {
                         MarkdownBlock(
                             content = block.contentMd,
@@ -1019,6 +1053,7 @@ private fun StudyBlockCard(
             diagrams.forEach { asset ->
                 StudyAssetPreviewCard(
                     asset = asset,
+                    textScale = textScale,
                     resolveAssetFile = resolveAssetFile,
                     onAsk = { onAskDiagram(asset) },
                 )
@@ -1040,7 +1075,7 @@ private fun StudyBlockCard(
                         Icon(HugeIcons.Image02, contentDescription = null, modifier = Modifier.size(15.dp))
                         Text(
                             text = "核对原始资料（${rawAssets.size} 张）",
-                            style = MaterialTheme.typography.labelMedium,
+                            style = textScale.chrome(MaterialTheme.typography.labelMedium),
                             modifier = Modifier.weight(1f),
                         )
                         Icon(
@@ -1055,6 +1090,7 @@ private fun StudyBlockCard(
                         rawAssets.forEach { asset ->
                             StudyAssetPreviewCard(
                                 asset = asset,
+                                textScale = textScale,
                                 resolveAssetFile = resolveAssetFile,
                                 onAsk = null,
                             )
@@ -1067,6 +1103,7 @@ private fun StudyBlockCard(
             if (qaLinks.isNotEmpty()) {
                 QaLinksBadge(
                     label = "已答疑 ${qaLinks.size} 次 · 点此回看",
+                    textScale = textScale,
                     onClick = { onClickQaLinks(qaLinks) },
                 )
             }
@@ -1077,6 +1114,7 @@ private fun StudyBlockCard(
 @Composable
 private fun QaLinksBadge(
     label: String,
+    textScale: StudyTextScale,
     onClick: () -> Unit,
 ) {
     Surface(
@@ -1097,7 +1135,7 @@ private fun QaLinksBadge(
             )
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelSmall,
+                style = textScale.chrome(MaterialTheme.typography.labelSmall),
                 color = MaterialTheme.colorScheme.onPrimaryContainer,
             )
         }
@@ -1113,6 +1151,7 @@ private sealed interface AssetLoadState {
 @Composable
 private fun StudyAssetPreviewCard(
     asset: StudyBlockAssetEntity,
+    textScale: StudyTextScale,
     resolveAssetFile: suspend (StudyBlockAssetEntity) -> File?,
     onAsk: (() -> Unit)?,
 ) {
@@ -1174,7 +1213,10 @@ private fun StudyAssetPreviewCard(
                         TextButton(onClick = { retryNonce++ }) {
                             Icon(HugeIcons.Refresh01, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.size(4.dp))
-                            Text("图片加载失败，点击重试")
+                            Text(
+                                text = "图片加载失败，点击重试",
+                                style = textScale.chrome(MaterialTheme.typography.labelMedium),
+                            )
                         }
                     }
                 }
@@ -1189,7 +1231,7 @@ private fun StudyAssetPreviewCard(
                     if (label.isNotBlank()) {
                         Text(
                             text = label,
-                            style = MaterialTheme.typography.labelSmall,
+                            style = textScale.chrome(MaterialTheme.typography.labelSmall),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
@@ -1198,7 +1240,7 @@ private fun StudyAssetPreviewCard(
                     if (asset.humanLoc.isNotBlank() && asset.caption.isNotBlank()) {
                         Text(
                             text = asset.humanLoc,
-                            style = MaterialTheme.typography.labelSmall,
+                            style = textScale.chrome(MaterialTheme.typography.labelSmall),
                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -1207,7 +1249,10 @@ private fun StudyAssetPreviewCard(
                 }
                 if (onAsk != null) {
                     TextButton(onClick = onAsk) {
-                        Text("就图提问")
+                        Text(
+                            text = "就图提问",
+                            style = textScale.chrome(MaterialTheme.typography.labelMedium),
+                        )
                     }
                 }
             }

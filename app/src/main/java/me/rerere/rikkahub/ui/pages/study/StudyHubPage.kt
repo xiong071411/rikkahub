@@ -53,6 +53,8 @@ import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.db.entity.StudyNodeEntity
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.context.LocalNavController
+import me.rerere.rikkahub.ui.context.LocalSettings
+import me.rerere.rikkahub.ui.theme.ChatFontProvider
 import org.koin.androidx.compose.koinViewModel
 import org.koin.core.parameter.parametersOf
 
@@ -63,10 +65,14 @@ fun StudyHubPage(
     vm: StudyHubVM = koinViewModel(parameters = { parametersOf(assistantId, initialPackId) }),
 ) {
     val navController = LocalNavController.current
+    val displaySetting = LocalSettings.current.displaySetting
     val state by vm.uiState.collectAsStateWithLifecycle()
     val searchQuery by vm.searchQuery.collectAsStateWithLifecycle()
     var searchExpanded by remember { mutableStateOf(false) }
     val expandedNodes = remember { mutableStateMapOf<String, Boolean>() }
+
+    ChatFontProvider(displaySetting = displaySetting) {
+    val textScale = rememberStudyTextScale(displaySetting)
 
     Scaffold(
         topBar = {
@@ -115,7 +121,13 @@ fun StudyHubPage(
                         onValueChange = { vm.updateSearchQuery(it) },
                         modifier = Modifier.weight(1f),
                         singleLine = true,
-                        placeholder = { Text("跨期搜索公式、题型或关键词") },
+                        textStyle = textScale.chrome(MaterialTheme.typography.bodyLarge),
+                        placeholder = {
+                            Text(
+                                text = "跨期搜索公式、题型或关键词",
+                                style = textScale.chrome(MaterialTheme.typography.bodyLarge),
+                            )
+                        },
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(onSearch = { vm.runSearch() }),
                     )
@@ -135,7 +147,7 @@ fun StudyHubPage(
                 ) {
                     Text(
                         text = err,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = textScale.chrome(MaterialTheme.typography.bodySmall),
                         color = MaterialTheme.colorScheme.onErrorContainer,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                     )
@@ -149,7 +161,11 @@ fun StudyHubPage(
                     }
                 } else if (state.searchResults.isEmpty()) {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text("未找到匹配内容", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            text = "未找到匹配内容",
+                            style = textScale.chrome(MaterialTheme.typography.bodyMedium),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 } else {
                     LazyColumn(
@@ -180,21 +196,22 @@ fun StudyHubPage(
                                 ) {
                                     Text(
                                         text = "${item.packTitle} · ${item.subject.ifBlank { "综合" }}",
-                                        style = MaterialTheme.typography.labelSmall,
+                                        style = textScale.chrome(MaterialTheme.typography.labelSmall),
                                         color = MaterialTheme.colorScheme.primary,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
                                         text = item.title.ifBlank { item.nodeTitle },
-                                        style = MaterialTheme.typography.titleSmall,
+                                        style = textScale.chrome(MaterialTheme.typography.titleSmall),
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     if (item.snippet.isNotBlank()) {
                                         Text(
                                             text = item.snippet,
-                                            style = MaterialTheme.typography.bodySmall,
+                                            // 搜索结果摘要属于正文片段，跟随聊天正文字号
+                                            style = textScale.body(MaterialTheme.typography.bodySmall),
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 3,
                                             overflow = TextOverflow.Ellipsis,
@@ -223,7 +240,7 @@ fun StudyHubPage(
                         )
                         Text(
                             text = if (state.syncConfigured) "暂无已发布的阶段资料" else "请先在设置中配置 Sync V2 服务器与令牌",
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = textScale.chrome(MaterialTheme.typography.bodyMedium),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
@@ -246,6 +263,7 @@ fun StudyHubPage(
                         label = {
                             Text(
                                 text = pack.title,
+                                style = textScale.chrome(MaterialTheme.typography.labelLarge),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -266,13 +284,23 @@ fun StudyHubPage(
                     FilterChip(
                         selected = state.selectedSubject.isEmpty(),
                         onClick = { vm.selectSubject("") },
-                        label = { Text("全部") },
+                        label = {
+                            Text(
+                                text = "全部",
+                                style = textScale.chrome(MaterialTheme.typography.labelLarge),
+                            )
+                        },
                     )
                     state.subjects.forEach { subj ->
                         FilterChip(
                             selected = state.selectedSubject == subj,
                             onClick = { vm.selectSubject(subj) },
-                            label = { Text(subj) },
+                            label = {
+                                Text(
+                                    text = subj,
+                                    style = textScale.chrome(MaterialTheme.typography.labelLarge),
+                                )
+                            },
                         )
                     }
                 }
@@ -356,18 +384,20 @@ fun StudyHubPage(
                             ) {
                                 Text(
                                     text = node.title,
-                                    style = if (row.level == 0) {
-                                        MaterialTheme.typography.titleSmall
-                                    } else {
-                                        MaterialTheme.typography.bodyMedium
-                                    },
+                                    style = textScale.chrome(
+                                        if (row.level == 0) {
+                                            MaterialTheme.typography.titleSmall
+                                        } else {
+                                            MaterialTheme.typography.bodyMedium
+                                        },
+                                    ),
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 if (node.summary.isNotBlank()) {
                                     Text(
                                         text = node.summary,
-                                        style = MaterialTheme.typography.bodySmall,
+                                        style = textScale.chrome(MaterialTheme.typography.bodySmall),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -424,6 +454,7 @@ fun StudyHubPage(
                 item { Spacer(Modifier.height(16.dp)) }
             }
         }
+    }
     }
 }
 

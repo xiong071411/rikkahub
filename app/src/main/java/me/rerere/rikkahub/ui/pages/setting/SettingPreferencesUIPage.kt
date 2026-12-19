@@ -389,7 +389,7 @@ fun SettingPreferencesUIPage(vm: SettingVM = koinViewModel()) {
                     }
                     formItem(
                         headlineContent = { Text("消息块标题字体大小") },
-                        supportingContent = { Text("独立调整折叠标题栏字号（仅本机生效，不同步到云端）") },
+                        supportingContent = { Text("独立调整折叠标题栏与资料中心标题/章节字号（仅本机生效，不同步到云端）") },
                         trailingContent = {
                             CardGroupValue("${(displaySetting.messageBlockTitleFontSizeRatio * 100).roundToInt()}%")
                         },
