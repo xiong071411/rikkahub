@@ -9,6 +9,9 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import me.rerere.rikkahub.data.ai.tools.StudyBlockToolSnapshot
+import me.rerere.rikkahub.data.ai.tools.StudyNodeToolSnapshot
+import me.rerere.rikkahub.data.ai.tools.StudyToolDataSource
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.db.dao.ConversationDAO
 import me.rerere.rikkahub.data.db.dao.StudyDAO
@@ -55,7 +58,7 @@ class StudyRepository(
     private val okHttpClient: OkHttpClient,
     private val json: Json,
     private val conversationDao: ConversationDAO? = null,
-) {
+) : StudyToolDataSource {
     private val studyJson = Json(json) {
         ignoreUnknownKeys = true
         encodeDefaults = true
@@ -578,13 +581,15 @@ class StudyRepository(
         }
     }
 
-    /** 跨期检索：优先调服务端 FTS5，离线或异常自动降级本地 Room 检索（严格按助手/资料包隔离）。 */
+    /** 跨期检索：优先调服务端 FTS5，离线或异常自动降级本地 Room 检索（严格按助手/资料包/学科隔离）。 */
     suspend fun searchStudy(
         query: String,
         assistantId: String? = null,
         packId: String? = null,
+        subject: String? = null,
     ): List<StudySearchResultDto> = withContext(Dispatchers.IO) {
         val kw = query.trim()
+        val subj = subject?.trim()?.takeIf { it.isNotEmpty() }
         if (kw.isEmpty()) return@withContext emptyList()
         val creds = syncCredentials(requireAutoSync = false)
         if (creds != null) {
@@ -607,7 +612,15 @@ class StudyRepository(
                     .build()
                 okHttpClient.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) error("search failed ${resp.code}")
-                    studyJson.decodeFromString<StudySearchResponseDto>(resp.body?.string().orEmpty()).results
+                    val items = studyJson.decodeFromString<StudySearchResponseDto>(resp.body?.string().orEmpty()).results
+                    if (subj == null) {
+                        items
+                    } else {
+                        items.filter {
+                            it.subject.equals(subj, ignoreCase = true) ||
+                                it.subject.contains(subj, ignoreCase = true)
+                        }
+                    }
                 }
             }.getOrNull()
             if (remote != null) return@withContext remote
@@ -616,6 +629,7 @@ class StudyRepository(
             query = kw,
             assistantId = assistantId,
             packId = packId,
+            subject = subj,
         )
         val packsById = studyDao.getAllPacks().associateBy { it.id }
         val nodeCache = HashMap<String, StudyNodeEntity?>()
@@ -639,6 +653,177 @@ class StudyRepository(
             )
         }
     }
+
+    // ---- StudyToolDataSource 实现（供学习助手按需调用，严格校验助手边界） ----
+
+    private fun StudyPackEntity.isAccessibleBy(assistantId: String): Boolean =
+        this.assistantId.isBlank() || this.assistantId == assistantId
+
+    private suspend fun buildNodeTitlePath(pack: StudyPackEntity, targetNode: StudyNodeEntity?): String {
+        if (targetNode == null) return pack.title
+        val byId = studyDao.getNodesByPack(pack.id).associateBy { it.id }
+        val crumbs = buildList {
+            var cur: StudyNodeEntity? = targetNode
+            val guard = HashSet<String>()
+            while (cur != null && guard.add(cur.id)) {
+                add(cur.title)
+                cur = cur.parentId.takeIf { it.isNotBlank() }?.let { byId[it] }
+            }
+        }.reversed()
+        return (listOf(pack.title) + crumbs).filter { it.isNotBlank() }.joinToString(" · ")
+    }
+
+    override suspend fun listAccessiblePacks(assistantId: String): List<StudyPackEntity> =
+        withContext(Dispatchers.IO) {
+            val local = studyDao.getPacksForAssistant(assistantId)
+            if (local.isNotEmpty() || !isSyncConfigured()) return@withContext local
+            refreshPacks(assistantId)
+            studyDao.getPacksForAssistant(assistantId)
+        }
+
+    override suspend fun getPackOutline(
+        packId: String,
+        assistantId: String,
+    ): Pair<StudyPackEntity, List<StudyNodeEntity>>? = withContext(Dispatchers.IO) {
+        var pack = studyDao.getPackById(packId)
+        if (pack == null && isSyncConfigured()) {
+            syncPackBundle(packId, force = false)
+            pack = studyDao.getPackById(packId)
+        }
+        val resolvedPack = pack ?: return@withContext null
+        if (!resolvedPack.isAccessibleBy(assistantId)) return@withContext null
+        var nodes = studyDao.getNodesByPack(packId)
+        if (nodes.isEmpty() && isSyncConfigured()) {
+            syncPackBundle(packId, force = false)
+            nodes = studyDao.getNodesByPack(packId)
+        }
+        resolvedPack to nodes
+    }
+
+    override suspend fun searchForTool(
+        query: String,
+        assistantId: String,
+        packId: String?,
+        subject: String?,
+        limit: Int,
+    ): List<StudySearchResultDto> =
+        searchStudy(
+            query = query,
+            assistantId = assistantId,
+            packId = packId,
+            subject = subject,
+        ).take(limit.coerceAtLeast(1))
+
+    override suspend fun readBlockForTool(
+        blockId: String,
+        assistantId: String,
+    ): StudyBlockToolSnapshot? = withContext(Dispatchers.IO) {
+        val block = studyDao.getBlockById(blockId) ?: return@withContext null
+        val pack = studyDao.getPackById(block.packId) ?: return@withContext null
+        if (!pack.isAccessibleBy(assistantId)) return@withContext null
+        val node = studyDao.getNodeById(block.nodeId)
+        val assets = studyDao.getAssetsByBlock(block.id)
+        StudyBlockToolSnapshot(
+            pack = pack,
+            node = node,
+            titlePath = buildNodeTitlePath(pack, node),
+            block = block,
+            assets = assets,
+        )
+    }
+
+    override suspend fun readNodeForTool(
+        nodeId: String,
+        assistantId: String,
+    ): StudyNodeToolSnapshot? = withContext(Dispatchers.IO) {
+        val node = studyDao.getNodeById(nodeId) ?: return@withContext null
+        val pack = studyDao.getPackById(node.packId) ?: return@withContext null
+        if (!pack.isAccessibleBy(assistantId)) return@withContext null
+        StudyNodeToolSnapshot(
+            pack = pack,
+            node = node,
+            titlePath = buildNodeTitlePath(pack, node),
+            blocks = studyDao.getBlocksByNode(node.id),
+            assets = studyDao.getAssetsByNode(node.id),
+        )
+    }
+
+    override suspend fun getQaHistoryForTool(
+        assistantId: String,
+        packId: String?,
+        nodeId: String?,
+        blockId: String?,
+        limit: Int,
+    ): List<StudyQaLinkEntity> = withContext(Dispatchers.IO) {
+        val safeLimit = limit.coerceIn(1, 25)
+        when {
+            !blockId.isNullOrBlank() -> {
+                val block = studyDao.getBlockById(blockId) ?: return@withContext emptyList()
+                val pack = studyDao.getPackById(block.packId) ?: return@withContext emptyList()
+                if (!pack.isAccessibleBy(assistantId)) return@withContext emptyList()
+                studyDao.getQaLinksByBlock(blockId, safeLimit)
+            }
+
+            !nodeId.isNullOrBlank() -> {
+                val node = studyDao.getNodeById(nodeId) ?: return@withContext emptyList()
+                val pack = studyDao.getPackById(node.packId) ?: return@withContext emptyList()
+                if (!pack.isAccessibleBy(assistantId)) return@withContext emptyList()
+                studyDao.getQaLinksByNode(nodeId, safeLimit)
+            }
+
+            !packId.isNullOrBlank() -> {
+                val pack = studyDao.getPackById(packId) ?: return@withContext emptyList()
+                if (!pack.isAccessibleBy(assistantId)) return@withContext emptyList()
+                studyDao.getQaLinksByPack(packId, safeLimit)
+            }
+
+            else -> studyDao.getRecentQaLinksForAssistant(assistantId, safeLimit)
+        }
+    }
+
+    override suspend fun getSourceAssetsForTool(
+        assistantId: String,
+        assetId: String?,
+        blockId: String?,
+        nodeId: String?,
+        packId: String?,
+        relation: String?,
+    ): List<StudyBlockAssetEntity> = withContext(Dispatchers.IO) {
+        val raw = when {
+            !assetId.isNullOrBlank() -> {
+                val asset = studyDao.getAssetByAssetId(assetId) ?: return@withContext emptyList()
+                val pack = studyDao.getPackById(asset.packId) ?: return@withContext emptyList()
+                if (!pack.isAccessibleBy(assistantId)) return@withContext emptyList()
+                listOf(asset)
+            }
+
+            !blockId.isNullOrBlank() -> {
+                val block = studyDao.getBlockById(blockId) ?: return@withContext emptyList()
+                val pack = studyDao.getPackById(block.packId) ?: return@withContext emptyList()
+                if (!pack.isAccessibleBy(assistantId)) return@withContext emptyList()
+                studyDao.getAssetsByBlock(blockId)
+            }
+
+            !nodeId.isNullOrBlank() -> {
+                val node = studyDao.getNodeById(nodeId) ?: return@withContext emptyList()
+                val pack = studyDao.getPackById(node.packId) ?: return@withContext emptyList()
+                if (!pack.isAccessibleBy(assistantId)) return@withContext emptyList()
+                studyDao.getAssetsByNode(nodeId)
+            }
+
+            !packId.isNullOrBlank() -> {
+                val pack = studyDao.getPackById(packId) ?: return@withContext emptyList()
+                if (!pack.isAccessibleBy(assistantId)) return@withContext emptyList()
+                studyDao.getAssetsByPack(packId)
+            }
+
+            else -> emptyList()
+        }
+        if (relation.isNullOrBlank()) raw else raw.filter { it.relation == relation }
+    }
+
+    override suspend fun resolveAssetFileForTool(asset: StudyBlockAssetEntity): File? =
+        ensureAssetLocalFile(asset)
 
     private fun StudyPackDto.toEntity(cachedRevision: Long): StudyPackEntity = StudyPackEntity(
         id = id,

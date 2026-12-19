@@ -7,6 +7,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
@@ -105,6 +107,7 @@ import me.rerere.rikkahub.ui.components.richtext.MarkdownBlock
 import me.rerere.rikkahub.ui.components.richtext.SelectableContent
 import me.rerere.rikkahub.ui.components.richtext.ZoomableAsyncImage
 import me.rerere.rikkahub.ui.context.LocalNavController
+import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.ui.theme.CustomColors
 import me.rerere.rikkahub.utils.navigateToChatPage
@@ -125,6 +128,7 @@ fun StudyDetailPage(
     vm: StudyDetailVM = koinViewModel(parameters = { parametersOf(packId, nodeId) }),
 ) {
     val navController = LocalNavController.current
+    val settings = LocalSettings.current
     val context = LocalContext.current
     val toaster = LocalToaster.current
     val scope = rememberCoroutineScope()
@@ -136,15 +140,32 @@ fun StudyDetailPage(
     var qaPickerLinks by remember { mutableStateOf<List<StudyQaLinkEntity>>(emptyList()) }
     var activeHighlightBlockId by remember(highlightBlockId) { mutableStateOf(highlightBlockId) }
     var progressRestored by remember(packId, nodeId) { mutableStateOf(false) }
+    var isRecentScroll by remember { mutableStateOf(false) }
+    var jumperInteractNonce by remember { mutableIntStateOf(0) }
     val nodeLevelQaLinks = remember(state.nodeQaLinks) {
         state.nodeQaLinks.filter { it.blockId.isBlank() }
     }
-    val showQuickPager by remember {
+    val canScrollContent by remember {
         derivedStateOf {
             listState.canScrollForward || listState.canScrollBackward || state.blocks.size > 1
         }
     }
+    val showQuickPager =
+        isRecentScroll && !listState.isScrollInProgress && settings.displaySetting.showMessageJumper && canScrollContent
+    val jumperOnLeft = settings.displaySetting.messageJumperOnLeft
     val showReturnToChat = fromChat && navController.hasChatInBackStack()
+
+    // 对齐聊天页 MessageJumper：仅滚动停顿后的 1.5s 内显示，点击翻页键自动续期，避免常驻遮挡正文
+    LaunchedEffect(listState.isScrollInProgress, jumperInteractNonce) {
+        if (listState.isScrollInProgress) {
+            isRecentScroll = true
+            delay(1500L)
+            isRecentScroll = false
+        } else if (isRecentScroll) {
+            delay(1500L)
+            isRecentScroll = false
+        }
+    }
 
     // 导航 1.B：从对话直接跳入时，返回先逐级退回上一级资料菜单直至本期目录；顶栏另有「返回对话」快捷入口
     fun navigateBackToParentOrPop() {
@@ -314,6 +335,14 @@ fun StudyDetailPage(
                             Icon(HugeIcons.BubbleChat, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.size(4.dp))
                             Text("对话", maxLines = 1)
+                        }
+                    }
+                    if (state.blocks.isNotEmpty() || state.children.isNotEmpty()) {
+                        IconButton(onClick = { showOutlineSheet = true }) {
+                            Icon(
+                                imageVector = HugeIcons.Book02,
+                                contentDescription = "本页小节目录",
+                            )
                         }
                     }
                     if (state.nodeRawAssets.isNotEmpty()) {
@@ -691,11 +720,16 @@ fun StudyDetailPage(
             item { Spacer(Modifier.height(24.dp)) }
         }
 
-        // 屏幕左侧浮动定位与智能翻页栏（长块内先步进翻屏约 80% 视口，到头再切上/下一块）
+        // 侧边快速定位与智能翻页栏（对齐聊天页 MessageJumper 滚动显隐与左右位置设置）
         StudyLeftQuickPager(
             show = showQuickPager,
+            onLeft = jumperOnLeft,
             listState = listState,
             onOpenOutline = { showOutlineSheet = true },
+            onInteract = {
+                isRecentScroll = true
+                jumperInteractNonce++
+            },
         )
         }
     }
@@ -1267,28 +1301,37 @@ private class StudySelectionToolbar(
 }
 
 /**
- * 屏幕左侧浮动快速定位翻页栏（对齐主聊天 MessageJumper 视觉风格，兼顾手表 50% 缩放点击面积）。
+ * 侧边浮动快速定位与智能翻页栏（完全对齐主聊天 MessageJumper 的显隐、方向与滑入滑出动效，兼顾手表点击面积）。
  * - 单点上/下：若当前长块在目标方向仍有超过 25% 视口高度的未读部分，先平滑步进约 80% 视口；否则跳上/下一块。
  */
 @Composable
 private fun BoxScope.StudyLeftQuickPager(
     show: Boolean,
+    onLeft: Boolean,
     listState: LazyListState,
     onOpenOutline: () -> Unit,
+    onInteract: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     AnimatedVisibility(
         visible = show,
         modifier = Modifier
-            .align(Alignment.CenterStart)
-            .padding(start = 6.dp),
-        enter = fadeIn(),
-        exit = fadeOut(),
+            .align(if (onLeft) Alignment.CenterStart else Alignment.CenterEnd)
+            .padding(horizontal = 6.dp),
+        enter = slideInHorizontally(
+            initialOffsetX = { if (onLeft) -it * 2 else it * 2 },
+        ),
+        exit = slideOutHorizontally(
+            targetOffsetX = { if (onLeft) -it * 2 else it * 2 },
+        ),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             val btnColor = MaterialTheme.colorScheme.surfaceColorAtElevation(4.dp).copy(alpha = 0.68f)
             Surface(
-                onClick = { scope.launch { listState.scrollToItem(0) } },
+                onClick = {
+                    onInteract()
+                    scope.launch { listState.scrollToItem(0) }
+                },
                 shape = CircleShape,
                 tonalElevation = 3.dp,
                 color = btnColor,
@@ -1301,6 +1344,7 @@ private fun BoxScope.StudyLeftQuickPager(
             }
             Surface(
                 onClick = {
+                    onInteract()
                     scope.launch {
                         val info = listState.layoutInfo
                         val viewportH = (info.viewportEndOffset - info.viewportStartOffset).coerceAtLeast(1)
@@ -1324,7 +1368,10 @@ private fun BoxScope.StudyLeftQuickPager(
                 )
             }
             Surface(
-                onClick = onOpenOutline,
+                onClick = {
+                    onInteract()
+                    onOpenOutline()
+                },
                 shape = CircleShape,
                 tonalElevation = 3.dp,
                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.82f),
@@ -1338,6 +1385,7 @@ private fun BoxScope.StudyLeftQuickPager(
             }
             Surface(
                 onClick = {
+                    onInteract()
                     scope.launch {
                         val info = listState.layoutInfo
                         val viewportH = (info.viewportEndOffset - info.viewportStartOffset).coerceAtLeast(1)
@@ -1368,6 +1416,7 @@ private fun BoxScope.StudyLeftQuickPager(
             }
             Surface(
                 onClick = {
+                    onInteract()
                     scope.launch {
                         val lastIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
                         listState.scrollToItem(lastIdx)

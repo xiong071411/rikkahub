@@ -14,6 +14,7 @@ import me.rerere.rikkahub.data.files.FileFolders
 import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.MemoryRepository
+import me.rerere.rikkahub.data.repository.StudyRepository
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.data.repository.memoryId
 import me.rerere.rikkahub.data.skills.SkillManager
@@ -46,6 +47,7 @@ class ChatToolFactory(
     private val skillManager: SkillManager,
     private val workspaceRepository: WorkspaceRepository,
     private val backgroundShellManager: BackgroundShellManager,
+    private val studyRepository: StudyRepository? = null,
 ) {
     suspend fun createTools(
         settings: Settings,
@@ -83,6 +85,15 @@ class ChatToolFactory(
                         assistantId = historyAssistantId,
                         conversationId = conversationId,
                         allAssistants = if (assistant.enableCrossAssistantSearch) settings.assistants else null,
+                    )
+                )
+            }
+            // 仅在开启学习模式的助手下挂载资料中心只读检索工具，不增加普通助手的工具开销
+            if (assistant.learningMemoryMode && studyRepository != null) {
+                addAll(
+                    createStudyTools(
+                        dataSource = studyRepository,
+                        assistantId = historyAssistantId.toString(),
                     )
                 )
             }

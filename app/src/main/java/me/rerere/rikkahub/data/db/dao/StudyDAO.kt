@@ -20,6 +20,9 @@ interface StudyDAO {
     @Query("SELECT * FROM study_pack WHERE assistantId = :assistantId OR assistantId = '' ORDER BY periodEnd DESC, updatedAt DESC")
     fun observePacksForAssistant(assistantId: String): Flow<List<StudyPackEntity>>
 
+    @Query("SELECT * FROM study_pack WHERE assistantId = :assistantId OR assistantId = '' ORDER BY periodEnd DESC, updatedAt DESC")
+    suspend fun getPacksForAssistant(assistantId: String): List<StudyPackEntity>
+
     @Query("SELECT * FROM study_pack WHERE id = :packId")
     suspend fun getPackById(packId: String): StudyPackEntity?
 
@@ -83,6 +86,15 @@ interface StudyDAO {
     @Query("SELECT * FROM study_block_asset WHERE nodeId = :nodeId ORDER BY sortOrder ASC, id ASC")
     suspend fun getAssetsByNode(nodeId: String): List<StudyBlockAssetEntity>
 
+    @Query("SELECT * FROM study_block_asset WHERE blockId = :blockId ORDER BY sortOrder ASC, id ASC")
+    suspend fun getAssetsByBlock(blockId: String): List<StudyBlockAssetEntity>
+
+    @Query("SELECT * FROM study_block_asset WHERE packId = :packId ORDER BY sortOrder ASC, id ASC")
+    suspend fun getAssetsByPack(packId: String): List<StudyBlockAssetEntity>
+
+    @Query("SELECT * FROM study_block_asset WHERE assetId = :assetId LIMIT 1")
+    suspend fun getAssetByAssetId(assetId: String): StudyBlockAssetEntity?
+
     @Query("DELETE FROM study_block_asset WHERE packId = :packId")
     suspend fun deleteAssetsByPack(packId: String)
 
@@ -112,6 +124,51 @@ interface StudyDAO {
 
     @Query("SELECT * FROM study_qa_link WHERE conversationId = :conversationId ORDER BY createdAt DESC")
     fun observeQaLinksByConversation(conversationId: String): Flow<List<StudyQaLinkEntity>>
+
+    @Query(
+        """
+        SELECT * FROM study_qa_link
+        WHERE packId = :packId
+          AND EXISTS (SELECT 1 FROM ConversationEntity c WHERE c.id = study_qa_link.conversationId)
+        ORDER BY createdAt DESC
+        LIMIT :limit
+        """,
+    )
+    suspend fun getQaLinksByPack(packId: String, limit: Int = 30): List<StudyQaLinkEntity>
+
+    @Query(
+        """
+        SELECT * FROM study_qa_link
+        WHERE nodeId = :nodeId
+          AND EXISTS (SELECT 1 FROM ConversationEntity c WHERE c.id = study_qa_link.conversationId)
+        ORDER BY createdAt DESC
+        LIMIT :limit
+        """,
+    )
+    suspend fun getQaLinksByNode(nodeId: String, limit: Int = 30): List<StudyQaLinkEntity>
+
+    @Query(
+        """
+        SELECT * FROM study_qa_link
+        WHERE blockId = :blockId
+          AND EXISTS (SELECT 1 FROM ConversationEntity c WHERE c.id = study_qa_link.conversationId)
+        ORDER BY createdAt DESC
+        LIMIT :limit
+        """,
+    )
+    suspend fun getQaLinksByBlock(blockId: String, limit: Int = 30): List<StudyQaLinkEntity>
+
+    @Query(
+        """
+        SELECT q.* FROM study_qa_link q
+        INNER JOIN study_pack p ON p.id = q.packId
+        WHERE (p.assistantId = :assistantId OR p.assistantId = '')
+          AND EXISTS (SELECT 1 FROM ConversationEntity c WHERE c.id = q.conversationId)
+        ORDER BY q.createdAt DESC
+        LIMIT :limit
+        """,
+    )
+    suspend fun getRecentQaLinksForAssistant(assistantId: String, limit: Int = 20): List<StudyQaLinkEntity>
 
     @Query("SELECT * FROM study_qa_link WHERE conversationId = :conversationId")
     suspend fun getQaLinksByConversation(conversationId: String): List<StudyQaLinkEntity>
@@ -161,6 +218,7 @@ interface StudyDAO {
         LEFT JOIN study_node n ON n.id = b.nodeId
         WHERE (:assistantId IS NULL OR :assistantId = '' OR p.assistantId = :assistantId OR p.assistantId = '')
           AND (:packId IS NULL OR :packId = '' OR b.packId = :packId)
+          AND (:subject IS NULL OR :subject = '' OR n.subject = :subject)
           AND (
               b.title LIKE '%' || :query || '%'
               OR b.plainText LIKE '%' || :query || '%'
@@ -175,6 +233,7 @@ interface StudyDAO {
         query: String,
         assistantId: String? = null,
         packId: String? = null,
+        subject: String? = null,
         limit: Int = 40,
     ): List<StudyBlockEntity>
 
