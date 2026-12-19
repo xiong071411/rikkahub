@@ -124,8 +124,8 @@ val viewModelModule = module {
     viewModelOf(::StatsVM)
     viewModel<StudyHubVM> { params ->
         StudyHubVM(
-            assistantId = params.getOrNull(0),
-            initialPackId = params.getOrNull(1),
+            assistantId = params[0],
+            initialPackId = params[1],
             studyRepository = get(),
             json = get(),
         )

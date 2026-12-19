@@ -2,6 +2,7 @@ package me.rerere.rikkahub.ui.pages.study
 
 import android.content.ClipboardManager
 import android.content.Context
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -1109,7 +1110,7 @@ private fun StudyAssetPreviewCard(
             when (val current = loadState) {
                 is AssetLoadState.Loaded -> {
                     ZoomableAsyncImage(
-                        model = current.file,
+                        model = Uri.fromFile(current.file).toString(),
                         contentDescription = asset.caption.ifBlank { asset.humanLoc },
                         modifier = Modifier
                             .fillMaxWidth()

@@ -7,7 +7,6 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
@@ -142,7 +141,7 @@ class StudyHubVM(
     init {
         refresh(forceBundle = false)
         viewModelScope.launch {
-            activePackId.distinctUntilChanged().collect { pid ->
+            activePackId.collect { pid ->
                 if (pid != null) {
                     // StudyRepository 内部按 packId 加锁去重，避免切换或并发刷新重复下载整包
                     studyRepository.syncPackBundle(pid, force = false)
