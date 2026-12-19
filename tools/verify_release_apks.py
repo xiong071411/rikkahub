@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import subprocess
 import zipfile
@@ -21,6 +22,8 @@ EXPECTED_MATRIX = {
     "coexist": ("armeabi-v7a",),
     "coexistNormal": ("arm64-v8a",),
 }
+if os.getenv("FULL_PORTAL") == "true":
+    EXPECTED_MATRIX = {flavor: ("armeabi-v7a", "arm64-v8a", "universal") for flavor in PACKAGES}
 
 
 def verify(root: Path, build_tools: Path, version_code: int, version_name: str, commit: str = "unknown") -> list[dict]:
@@ -79,7 +82,7 @@ def verify(root: Path, build_tools: Path, version_code: int, version_name: str, 
                         raise ValueError(f"缺少记忆提示词选项代码：{source}: {marker.decode()}")
                 if not any(b"chemical-structure" in data for data in dex):
                     raise ValueError(f"缺少化学结构渲染代码：{source}")
-                for marker in (b"visual-diagram", "全屏查看图像".encode("utf-8"), b"Font size is in sp"):
+                for marker in (b"visual-diagram", "全屏查看图像".encode("utf-8"), b"heightLabel", b"radiusLabel", b"condensed", b"expanded"):
                     if not any(marker in data for data in dex):
                         raise ValueError(f"缺少教学图兼容或放大代码：{source}: {marker.decode('utf-8')}")
                 if not any(b"enable_title_date_prefix" in data for data in dex):

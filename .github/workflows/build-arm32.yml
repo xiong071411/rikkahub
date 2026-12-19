@@ -11,11 +11,20 @@ on:
       - 'v*'
   workflow_dispatch:
     inputs:
+      full_portal:
+        description: '构建门户的三种变体及全部 ARM 架构（9 包）'
+        required: false
+        default: false
+        type: boolean
       publish_release:
         description: '是否同时发布或更新 GitHub Release'
         required: false
         default: false
         type: boolean
+
+# 日常推送仍按三包构建，门户发布按每个变体的双架构和 Universal 完整验证。
+env:
+  FULL_PORTAL: ${{ inputs.full_portal || contains(github.event.head_commit.message, '[portal]') }}
 
 concurrency:
   group: build-arm-${{ github.ref }}
@@ -328,7 +337,7 @@ jobs:
           chmod +x gradlew
 
       - name: Build 32-bit libsimple.so (armeabi-v7a)
-        if: matrix.need_libsimple32 == true
+        if: matrix.need_libsimple32 == true || env.FULL_PORTAL == 'true'
         run: |
           if [ -n "$ANDROID_NDK_LATEST_HOME" ]; then
             NDK_PATH="$ANDROID_NDK_LATEST_HOME"
@@ -354,12 +363,15 @@ jobs:
 
       - name: Build ${{ matrix.task }} (${{ matrix.abi }})
         run: |
-          ./gradlew ${{ matrix.task }} \
-            -PtargetAbis=${{ matrix.abi }} -PincludeUniversal=false \
+          abi_args=(-PtargetAbis=${{ matrix.abi }} -PincludeUniversal=false)
+          if [ "$FULL_PORTAL" = true ]; then
+            abi_args=(-PtargetAbis=armeabi-v7a,arm64-v8a -PincludeUniversal=true)
+          fi
+          ./gradlew ${{ matrix.task }} "${abi_args[@]}" \
             --max-workers=3 --build-cache -Pkotlin.compiler.execution.strategy=in-process \
             '-Dorg.gradle.jvmargs=-Xmx5g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8' --stacktrace
 
-      - name: Upload single APK artifact
+      - name: Upload flavor APK artifacts
         uses: actions/upload-artifact@v4
         with:
           name: apk-${{ matrix.flavor }}
