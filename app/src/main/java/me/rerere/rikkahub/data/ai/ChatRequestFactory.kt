@@ -83,6 +83,8 @@ class ChatTurnContext(
     val workspaceCwd: String?,
     val memories: List<MemoryFile>,
     val tools: List<Tool>,
+    /** 消息 ID 到所属 MessageNode ID 的映射，供编辑分支后的提问按节点无损回退资料引用 */
+    val messageIdToNodeId: Map<String, String> = emptyMap(),
 ) {
     internal val hasHistoryTools = tools.any { it.name in conversationHistoryToolNames }
 }
@@ -139,6 +141,14 @@ class ChatRequestFactory(
                 historyAssistantId = conversation.assistantId,
                 workspaceCwd = conversation.workspaceCwd,
             ),
+            messageIdToNodeId = buildMap {
+                conversation.messageNodes.forEach { node ->
+                    val nodeIdStr = node.id.toString()
+                    node.messages.forEach { msg ->
+                        put(msg.id.toString(), nodeIdStr)
+                    }
+                }
+            },
         )
     }
 
@@ -268,7 +278,15 @@ class ChatRequestFactory(
                 .filter { it.role == MessageRole.USER }
                 .map { it.id.toString() }
                 .toSet()
-            if (userMsgIds.isEmpty()) emptyMap() else repo.buildPromptContextForMessages(turn.conversationId.toString(), userMsgIds)
+            if (userMsgIds.isEmpty()) {
+                emptyMap()
+            } else {
+                repo.buildPromptContextForMessages(
+                    conversationId = turn.conversationId.toString(),
+                    messageIds = userMsgIds,
+                    messageIdToNodeId = turn.messageIdToNodeId,
+                )
+            }
         }.orEmpty()
         val contextMessages = if (studyCtxMap.isEmpty()) {
             rawContextMessages

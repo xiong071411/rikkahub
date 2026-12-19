@@ -120,6 +120,7 @@ fun ChatList(
     onToggleFavorite: ((MessageNode) -> Unit)? = null,
     onConversationSystemPromptChange: ((String?) -> Unit)? = null,
     studyQaLinksByMessageId: Map<String, StudyQaLinkEntity> = emptyMap(),
+    studyQaLinksByNodeId: Map<String, StudyQaLinkEntity> = emptyMap(),
 ) {
     val previewProgress = rememberPreviewSwipeProgress(previewMode)
     val scope = rememberCoroutineScope()
@@ -190,6 +191,7 @@ fun ChatList(
                 onToggleFavorite = onToggleFavorite,
                 onConversationSystemPromptChange = onConversationSystemPromptChange,
                 studyQaLinksByMessageId = studyQaLinksByMessageId,
+                studyQaLinksByNodeId = studyQaLinksByNodeId,
                 selectionState = selectionState,
             )
         }
@@ -272,6 +274,7 @@ private fun ChatListNormal(
     onToggleFavorite: ((MessageNode) -> Unit)? = null,
     onConversationSystemPromptChange: ((String?) -> Unit)? = null,
     studyQaLinksByMessageId: Map<String, StudyQaLinkEntity> = emptyMap(),
+    studyQaLinksByNodeId: Map<String, StudyQaLinkEntity> = emptyMap(),
     selectionState: ChatSelectionState,
 ) {
     val scope = rememberCoroutineScope()
@@ -509,7 +512,8 @@ private fun ChatListNormal(
                                     onClearTranslation = onClearTranslation,
                                     onToolApproval = onToolApproval,
                                     onToolAnswer = onToolAnswer,
-                                    studyQaLink = studyQaLinksByMessageId[item.message.id.toString()],
+                                    studyQaLink = studyQaLinksByMessageId[item.message.id.toString()]
+                                        ?: studyQaLinksByNodeId[item.node.id.toString()],
                                     lastMessage = isLastMessageNode,
                                 )
                             }

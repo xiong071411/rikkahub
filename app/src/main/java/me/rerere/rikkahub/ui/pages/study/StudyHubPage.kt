@@ -59,7 +59,8 @@ import org.koin.core.parameter.parametersOf
 @Composable
 fun StudyHubPage(
     assistantId: String? = null,
-    vm: StudyHubVM = koinViewModel(parameters = { parametersOf(assistantId) }),
+    initialPackId: String? = null,
+    vm: StudyHubVM = koinViewModel(parameters = { parametersOf(assistantId, initialPackId) }),
 ) {
     val navController = LocalNavController.current
     val state by vm.uiState.collectAsStateWithLifecycle()

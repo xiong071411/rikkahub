@@ -2,6 +2,7 @@ package me.rerere.rikkahub.data.study
 
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import me.rerere.rikkahub.data.model.StudyAskDraft
 import me.rerere.rikkahub.data.model.StudyPackBundleDto
 import me.rerere.rikkahub.data.model.StudyQaLinkCreateRequestDto
 import me.rerere.rikkahub.data.model.formatStudyPromptContext
@@ -110,5 +111,24 @@ class StudyModelsAndMigrationTest {
         assertTrue(ctx.contains("[资料中心引用上下文]"))
         assertTrue(ctx.length <= 400)
         assertTrue(ctx.endsWith("(内容已截断)"))
+    }
+
+    @Test
+    fun askDraftPreservesIndependentSessionChoice() {
+        val defaultDraft = StudyAskDraft(
+            targetConversationId = "conv-default",
+            packId = "p1",
+            nodeId = "n1",
+            blockId = "b1",
+            titlePath = "物理",
+            quoteText = "引用",
+            subject = "物理",
+        )
+        val independentDraft = defaultDraft.copy(
+            targetConversationId = "conv-new",
+            bindDefaultConversation = false,
+        )
+        assertTrue(defaultDraft.bindDefaultConversation)
+        assertTrue(!independentDraft.bindDefaultConversation)
     }
 }

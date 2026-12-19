@@ -5,6 +5,7 @@ import me.rerere.rikkahub.data.files.ChatDraftStore
 import me.rerere.rikkahub.data.files.ChatReadingProgressStore
 import me.rerere.rikkahub.data.files.FileFolders
 import me.rerere.rikkahub.data.files.FilesManager
+import me.rerere.rikkahub.data.files.StudyReadingProgressStore
 import me.rerere.rikkahub.data.repository.ConversationRepository
 import me.rerere.rikkahub.data.repository.FavoriteRepository
 import me.rerere.rikkahub.data.repository.FilesRepository
@@ -133,6 +134,10 @@ val repositoryModule = module {
 
     single {
         ChatReadingProgressStore(context = get())
+    }
+
+    single {
+        StudyReadingProgressStore(context = get())
     }
 
     single {

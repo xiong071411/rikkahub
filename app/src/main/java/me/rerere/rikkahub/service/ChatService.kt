@@ -562,14 +562,16 @@ class ChatService(
                 queued.studyAskDraft?.let { draft ->
                     val repo = studyRepository
                     if (repo != null) {
+                        // 本地引用必须在 runTurn() 前同步落库，避免首轮请求丢失资料原文上下文；远端推送保持异步不阻塞生成
+                        val savedLink = repo.recordQaLinkLocal(
+                            draft = draft,
+                            conversationId = conversationId.toString(),
+                            messageId = userMsg.id.toString(),
+                            nodeMsgId = userNode.id.toString(),
+                            questionPreview = userMsg.toText().take(120),
+                        )
                         appScope.launch {
-                            repo.recordQaLink(
-                                draft = draft,
-                                conversationId = conversationId.toString(),
-                                messageId = userMsg.id.toString(),
-                                nodeMsgId = userNode.id.toString(),
-                                questionPreview = userMsg.toText().take(120),
-                            )
+                            repo.pushQaLinkRemote(savedLink)
                         }
                     }
                 }

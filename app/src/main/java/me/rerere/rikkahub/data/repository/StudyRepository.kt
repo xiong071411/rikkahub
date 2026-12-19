@@ -62,6 +62,11 @@ class StudyRepository(
     }
 
     private val assetMutexes = ConcurrentHashMap<String, Mutex>()
+    /** 按资料包串行化整包拉取，防止切换资料包或并发刷新时重复下载与慢响应覆盖新数据 */
+    private val packSyncMutexes = ConcurrentHashMap<String, Mutex>()
+    /** 串行化离线答疑待补推队列与待删会话队列，避免并发重复推送或文件竞争 */
+    private val qaFlushMutex = Mutex()
+    private val pendingDeleteFile by lazy { File(context.filesDir, "study_pending_qa_deletes.json") }
 
     fun observePacks(assistantId: String?): Flow<List<StudyPackEntity>> =
         if (assistantId.isNullOrBlank()) {
@@ -87,20 +92,121 @@ class StudyRepository(
     fun observeQaLinksByConversation(conversationId: String): Flow<List<StudyQaLinkEntity>> =
         studyDao.observeQaLinksByConversation(conversationId)
 
-    private fun syncCredentials(): Pair<String, String>? {
+    /**
+     * 读取同步凭证：
+     * - 用户主动触发的操作（刷新资料列表、打开资料详情、手动在线搜索）传 requireAutoSync = false；
+     * - 后台静默同步（进入普通聊天拉取关联、自动推送答疑、远端删关联）传 requireAutoSync = true，严格遵守 autoSyncEnabled。
+     */
+    private fun syncCredentials(requireAutoSync: Boolean = false): Pair<String, String>? {
         val cfg = settingsStore.settingsFlow.value.syncServerConfig
         if (!cfg.isSyncEndpointConfigured) return null
+        if (requireAutoSync && !cfg.autoSyncEnabled) return null
         val base = cfg.serverUrl.trim().trimEnd('/')
         val token = cfg.authToken.trim()
         return base to token
     }
 
-    fun isSyncConfigured(): Boolean = syncCredentials() != null
+    fun isSyncConfigured(): Boolean = syncCredentials(requireAutoSync = false) != null
 
-    /** 拉取远端资料包列表并保留本地已有 cachedRevision。 */
+    fun isAutoSyncEnabled(): Boolean = syncCredentials(requireAutoSync = true) != null
+
+    private fun readPendingDeletedConversationsLocked(): MutableSet<String> {
+        if (!pendingDeleteFile.isFile) return LinkedHashSet()
+        return runCatching {
+            studyJson.decodeFromString<List<String>>(pendingDeleteFile.readText()).toCollection(LinkedHashSet())
+        }.getOrDefault(LinkedHashSet())
+    }
+
+    private fun writePendingDeletedConversationsLocked(ids: Set<String>) {
+        if (ids.isEmpty()) {
+            pendingDeleteFile.delete()
+            return
+        }
+        pendingDeleteFile.parentFile?.mkdirs()
+        val tmp = File(pendingDeleteFile.parentFile, "${pendingDeleteFile.name}.tmp")
+        tmp.writeText(studyJson.encodeToString(ids.toList()))
+        if (!tmp.renameTo(pendingDeleteFile)) {
+            pendingDeleteFile.delete()
+            tmp.renameTo(pendingDeleteFile)
+        }
+    }
+
+    /** 补推尚未获得远端确认的删除请求与离线答疑记录；force=true 用于用户主动刷新时强制补偿。 */
+    suspend fun flushPendingQaSync(force: Boolean = false) = withContext(Dispatchers.IO) {
+        val (base, token) = syncCredentials(requireAutoSync = !force) ?: return@withContext
+        qaFlushMutex.withLock {
+            // 1. 先补推待删除的会话级答疑关联，确保远端删除先于本地重建或后续拉取生效
+            val pendingDeletes = readPendingDeletedConversationsLocked()
+            if (pendingDeletes.isNotEmpty()) {
+                val succeededDeletes = ArrayList<String>()
+                for (convId in pendingDeletes) {
+                    val ok = runCatching {
+                        val req = Request.Builder()
+                            .url("$base/api/sync/v2/study/qa-links?conversationId=${URLEncoder.encode(convId, "UTF-8")}")
+                            .header("Authorization", "Bearer $token")
+                            .delete()
+                            .build()
+                        okHttpClient.newCall(req).execute().use { resp -> resp.isSuccessful }
+                    }.onFailure {
+                        Log.w(TAG, "flushPendingQaSync delete failed for $convId", it)
+                    }.getOrDefault(false)
+                    if (ok) succeededDeletes.add(convId)
+                }
+                if (succeededDeletes.isNotEmpty()) {
+                    pendingDeletes.removeAll(succeededDeletes.toSet())
+                    writePendingDeletedConversationsLocked(pendingDeletes)
+                }
+            }
+
+            // 2. 再按创建时间顺序补推待同步的离线答疑记录
+            val pendingLinks = studyDao.getPendingQaLinks()
+            for (link in pendingLinks) {
+                val ok = postQaLinkToRemote(base, token, link)
+                if (ok) {
+                    studyDao.markQaLinkSynced(link.id)
+                }
+            }
+        }
+    }
+
+    private fun postQaLinkToRemote(base: String, token: String, entity: StudyQaLinkEntity): Boolean {
+        return runCatching {
+            val reqDto = StudyQaLinkCreateRequestDto(
+                id = entity.id,
+                packId = entity.packId,
+                nodeId = entity.nodeId,
+                blockId = entity.blockId,
+                conversationId = entity.conversationId,
+                messageId = entity.messageId,
+                nodeMsgId = entity.nodeMsgId,
+                quoteText = entity.quoteText.take(600),
+                titlePath = entity.titlePath.take(240),
+                questionPreview = entity.questionPreview.take(180),
+                bindDefaultConversation = entity.bindDefaultConversation,
+                subject = entity.subject,
+            )
+            val body = studyJson.encodeToString(reqDto).toRequestBody(JSON_MEDIA_TYPE)
+            val req = Request.Builder()
+                .url("$base/api/sync/v2/study/qa-links")
+                .header("Authorization", "Bearer $token")
+                .post(body)
+                .build()
+            okHttpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    Log.w(TAG, "postQaLinkToRemote returned ${resp.code} for ${entity.id}")
+                }
+                resp.isSuccessful
+            }
+        }.onFailure {
+            Log.w(TAG, "postQaLinkToRemote failed for ${entity.id}", it)
+        }.getOrDefault(false)
+    }
+
+    /** 拉取远端资料包列表并保留本地已有 cachedRevision，同时级联清理已下架资料缓存。 */
     suspend fun refreshPacks(assistantId: String? = null): Result<List<StudyPackEntity>> = withContext(Dispatchers.IO) {
-        val (base, token) = syncCredentials()
+        val (base, token) = syncCredentials(requireAutoSync = false)
             ?: return@withContext Result.success(studyDao.getAllPacks())
+        flushPendingQaSync(force = true)
         runCatching {
             val query = if (!assistantId.isNullOrBlank()) {
                 "?assistantId=" + URLEncoder.encode(assistantId, "UTF-8")
@@ -128,7 +234,8 @@ class StudyRepository(
             val remoteIds = decoded.packs.mapTo(HashSet()) { it.id }
             existing.keys.filter { it !in remoteIds }.forEach { removedId ->
                 if (assistantId.isNullOrBlank() || existing[removedId]?.assistantId == assistantId) {
-                    studyDao.deletePackById(removedId)
+                    // 事务级联清理全部子表，防止离线搜索继续命中已下架资料残余
+                    studyDao.deletePackCascade(removedId)
                 }
             }
             merged
@@ -137,34 +244,39 @@ class StudyRepository(
         }
     }
 
-    /** 若远端修订号更高或强制刷新，拉取整期大纲/块/图索引并原子写入 Room。 */
+    /** 若远端修订号更高或强制刷新，按 packId 串行拉取整期大纲/块/图索引并原子写入 Room。 */
     suspend fun syncPackBundle(packId: String, force: Boolean = false): Result<Unit> = withContext(Dispatchers.IO) {
-        val (base, token) = syncCredentials() ?: return@withContext Result.success(Unit)
-        val local = studyDao.getPackById(packId)
-        if (!force && local != null && local.cachedRevision >= local.revision && local.cachedRevision > 0L) {
-            return@withContext Result.success(Unit)
-        }
-        runCatching {
-            val req = Request.Builder()
-                .url("$base/api/sync/v2/study/packs/${URLEncoder.encode(packId, "UTF-8")}/bundle")
-                .header("Authorization", "Bearer $token")
-                .get()
-                .build()
-            val bodyStr = okHttpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) error("拉取资料详情失败 (${resp.code})")
-                resp.body?.string().orEmpty()
+        val (base, token) = syncCredentials(requireAutoSync = false) ?: return@withContext Result.success(Unit)
+        val mutex = packSyncMutexes.computeIfAbsent(packId) { Mutex() }
+        mutex.withLock {
+            // 锁内先补推本地待同步记录，并在锁内重新读取 cachedRevision，合并并发请求
+            flushPendingQaSync(force = true)
+            val local = studyDao.getPackById(packId)
+            if (!force && local != null && local.cachedRevision >= local.revision && local.cachedRevision > 0L) {
+                return@withLock Result.success(Unit)
             }
-            val bundle = studyJson.decodeFromString<StudyPackBundleDto>(bodyStr)
-            val packEntity = bundle.pack.toEntity(cachedRevision = bundle.pack.revision)
-            studyDao.replacePackBundle(
-                pack = packEntity,
-                nodes = bundle.nodes.map { it.toEntity() },
-                blocks = bundle.blocks.map { it.toEntity() },
-                assets = bundle.blockAssets.map { it.toEntity() },
-                remoteQaLinks = bundle.qaLinks.map { it.toEntity() },
-            )
-        }.onFailure {
-            Log.w(TAG, "syncPackBundle failed for $packId", it)
+            runCatching {
+                val req = Request.Builder()
+                    .url("$base/api/sync/v2/study/packs/${URLEncoder.encode(packId, "UTF-8")}/bundle")
+                    .header("Authorization", "Bearer $token")
+                    .get()
+                    .build()
+                val bodyStr = okHttpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) error("拉取资料详情失败 (${resp.code})")
+                    resp.body?.string().orEmpty()
+                }
+                val bundle = studyJson.decodeFromString<StudyPackBundleDto>(bodyStr)
+                val packEntity = bundle.pack.toEntity(cachedRevision = bundle.pack.revision)
+                studyDao.replacePackBundle(
+                    pack = packEntity,
+                    nodes = bundle.nodes.map { it.toEntity() },
+                    blocks = bundle.blocks.map { it.toEntity() },
+                    assets = bundle.blockAssets.map { it.toEntity() },
+                    remoteQaLinks = bundle.qaLinks.map { it.toEntity() },
+                )
+            }.onFailure {
+                Log.w(TAG, "syncPackBundle failed for $packId", it)
+            }
         }
     }
 
@@ -246,8 +358,18 @@ class StudyRepository(
             }
         }
         if (!pushRemote) return@withContext
-        val (base, token) = syncCredentials() ?: return@withContext
-        runCatching {
+        val creds = syncCredentials(requireAutoSync = true)
+        if (creds == null) {
+            // 关闭自动同步或未配置同步端点时，先将待删会话记入持久化队列，待下次开启或主动刷新补推
+            qaFlushMutex.withLock {
+                val pending = readPendingDeletedConversationsLocked()
+                pending.add(conversationId)
+                writePendingDeletedConversationsLocked(pending)
+            }
+            return@withContext
+        }
+        val (base, token) = creds
+        val deletedRemotely = runCatching {
             val req = Request.Builder()
                 .url("$base/api/sync/v2/study/qa-links?conversationId=${URLEncoder.encode(conversationId, "UTF-8")}")
                 .header("Authorization", "Bearer $token")
@@ -257,9 +379,19 @@ class StudyRepository(
                 if (!resp.isSuccessful) {
                     Log.w(TAG, "cleanupForDeletedConversation remote returned ${resp.code}")
                 }
+                resp.isSuccessful
             }
         }.onFailure {
             Log.w(TAG, "cleanupForDeletedConversation remote push failed", it)
+        }.getOrDefault(false)
+        qaFlushMutex.withLock {
+            val pending = readPendingDeletedConversationsLocked()
+            if (deletedRemotely) {
+                if (pending.remove(conversationId)) writePendingDeletedConversationsLocked(pending)
+            } else {
+                pending.add(conversationId)
+                writePendingDeletedConversationsLocked(pending)
+            }
         }
     }
 
@@ -286,14 +418,17 @@ class StudyRepository(
         }
     }
 
-    /** 记录一条答疑标记：先写本地保证即时可见，再异步同步至服务端并绑定默认答疑会话。 */
-    suspend fun recordQaLink(
+    /**
+     * 第一步：同步写入本地 Room（必须在 ChatService.runTurn() 之前完成，消除首轮提问缺少原文上下文的竞态）。
+     * 默认标记为 SYNC_PENDING_PUSH，远端推送确认后再转为 SYNC_SYNCED。
+     */
+    suspend fun recordQaLinkLocal(
         draft: StudyAskDraft,
         conversationId: String,
         messageId: String,
         nodeMsgId: String,
         questionPreview: String,
-    ) = withContext(Dispatchers.IO) {
+    ): StudyQaLinkEntity = withContext(Dispatchers.IO) {
         val nowMs = System.currentTimeMillis()
         val linkId = Uuid.random().toString()
         val localEntity = StudyQaLinkEntity(
@@ -308,63 +443,86 @@ class StudyRepository(
             titlePath = draft.titlePath.take(240),
             questionPreview = questionPreview.take(180),
             createdAt = nowMs,
+            syncState = StudyQaLinkEntity.SYNC_PENDING_PUSH,
+            bindDefaultConversation = draft.bindDefaultConversation,
+            subject = draft.subject.trim(),
         )
         studyDao.upsertQaLink(localEntity)
 
-        // 本地立即更新默认答疑会话绑定，保证同一次离线/连续提问仍复用同一会话
+        // 仅当用户选择绑定默认会话时，才更新本期或学科的默认答疑会话 ID，尊重「新开独立会话」选择
         studyDao.getPackById(draft.packId)?.let { pack ->
-            val subjectMap = runCatching {
-                studyJson.decodeFromString<Map<String, String>>(pack.subjectConversationsJson)
-            }.getOrDefault(emptyMap()).toMutableMap()
-            val subj = draft.subject.trim()
-            if (subj.isNotEmpty() && subjectMap[subj].isNullOrBlank()) {
-                subjectMap[subj] = conversationId
-            }
-            val nextDefault = pack.defaultConversationId.ifBlank { conversationId }
-            studyDao.upsertPack(
-                pack.copy(
-                    defaultConversationId = nextDefault,
-                    subjectConversationsJson = studyJson.encodeToString(subjectMap),
-                    qaCount = pack.qaCount + 1,
-                )
-            )
-        }
-
-        val (base, token) = syncCredentials() ?: return@withContext
-        runCatching {
-            val reqDto = StudyQaLinkCreateRequestDto(
-                id = linkId,
-                packId = draft.packId,
-                nodeId = draft.nodeId,
-                blockId = draft.blockId,
-                conversationId = conversationId,
-                messageId = messageId,
-                nodeMsgId = nodeMsgId,
-                quoteText = draft.quoteText.take(600),
-                titlePath = draft.titlePath.take(240),
-                questionPreview = questionPreview.take(180),
-                bindDefaultConversation = true,
-                subject = draft.subject,
-            )
-            val body = studyJson.encodeToString(reqDto).toRequestBody(JSON_MEDIA_TYPE)
-            val req = Request.Builder()
-                .url("$base/api/sync/v2/study/qa-links")
-                .header("Authorization", "Bearer $token")
-                .post(body)
-                .build()
-            okHttpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    Log.w(TAG, "recordQaLink upload returned ${resp.code}")
+            if (draft.bindDefaultConversation) {
+                val subjectMap = runCatching {
+                    studyJson.decodeFromString<Map<String, String>>(pack.subjectConversationsJson)
+                }.getOrDefault(emptyMap()).toMutableMap()
+                val subj = draft.subject.trim()
+                if (subj.isNotEmpty() && subjectMap[subj].isNullOrBlank()) {
+                    subjectMap[subj] = conversationId
                 }
+                val nextDefault = pack.defaultConversationId.ifBlank { conversationId }
+                studyDao.upsertPack(
+                    pack.copy(
+                        defaultConversationId = nextDefault,
+                        subjectConversationsJson = studyJson.encodeToString(subjectMap),
+                        qaCount = pack.qaCount + 1,
+                    )
+                )
+            } else {
+                studyDao.upsertPack(pack.copy(qaCount = pack.qaCount + 1))
             }
-        }.onFailure {
-            Log.w(TAG, "recordQaLink remote push failed", it)
+        }
+        localEntity
+    }
+
+    /** 第二步：遵循 autoSyncEnabled 异步推送至服务端，成功即标为已同步，失败保留在本地待补推队列。 */
+    suspend fun pushQaLinkRemote(entity: StudyQaLinkEntity) = withContext(Dispatchers.IO) {
+        val (base, token) = syncCredentials(requireAutoSync = true) ?: return@withContext
+        val ok = qaFlushMutex.withLock {
+            if (postQaLinkToRemote(base, token, entity)) {
+                studyDao.markQaLinkSynced(entity.id)
+                true
+            } else {
+                false
+            }
+        }
+        if (ok) {
+            // 当前条成功后顺带清空此前离线积压的队列
+            flushPendingQaSync(force = false)
         }
     }
 
-    /** 进入会话时静默拉取与该会话关联的资料引用，确保 Web 端创建的提问也可在手机/手表跳回原处。 */
+    /** 兼容入口：顺序执行本地落库与远端上传。 */
+    suspend fun recordQaLink(
+        draft: StudyAskDraft,
+        conversationId: String,
+        messageId: String,
+        nodeMsgId: String,
+        questionPreview: String,
+    ) {
+        val saved = recordQaLinkLocal(draft, conversationId, messageId, nodeMsgId, questionPreview)
+        pushQaLinkRemote(saved)
+    }
+
+    /**
+     * 判断打开某会话时是否需要静默拉取答疑关联，避免普通聊天与无资料助手产生多余后台网络请求。
+     */
+    suspend fun shouldRefreshConversationQaLinks(
+        conversationId: String,
+        assistantId: String?,
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (syncCredentials(requireAutoSync = true) == null) return@withContext false
+        if (studyDao.countQaLinksByConversation(conversationId) > 0) return@withContext true
+        if (!assistantId.isNullOrBlank()) {
+            studyDao.countPacksForAssistant(assistantId) > 0
+        } else {
+            studyDao.countAllPacks() > 0
+        }
+    }
+
+    /** 进入学习相关会话时静默拉取关联并补推待同步记录，确保 Web 端创建的提问也可跳回原处。 */
     suspend fun refreshConversationQaLinks(conversationId: String) = withContext(Dispatchers.IO) {
-        val (base, token) = syncCredentials() ?: return@withContext
+        val (base, token) = syncCredentials(requireAutoSync = true) ?: return@withContext
+        flushPendingQaSync(force = false)
         runCatching {
             val req = Request.Builder()
                 .url("$base/api/sync/v2/study/qa-links?conversationId=${URLEncoder.encode(conversationId, "UTF-8")}")
@@ -384,17 +542,28 @@ class StudyRepository(
         }
     }
 
-    /** 为即将发给上游模型的用户消息组装隐式资料上下文（不修改持久化的用户消息）。 */
+    /**
+     * 为即将发给上游模型的用户消息组装隐式资料上下文（不修改持久化的用户消息）。
+     * 优先按 messageId 精确匹配；若原提问经过编辑生成了新分支消息 ID，则通过 nodeMsgId 无损回退匹配。
+     */
     suspend fun buildPromptContextForMessages(
         conversationId: String,
         messageIds: Set<String>,
+        messageIdToNodeId: Map<String, String> = emptyMap(),
     ): Map<String, String> = withContext(Dispatchers.IO) {
         if (messageIds.isEmpty()) return@withContext emptyMap()
         val links = studyDao.getQaLinksByConversation(conversationId)
-            .filter { it.messageId in messageIds }
         if (links.isEmpty()) return@withContext emptyMap()
+        val byMsgId = links.associateBy { it.messageId }
+        val byNodeId = links
+            .filter { it.nodeMsgId.isNotBlank() }
+            .groupBy { it.nodeMsgId }
+            .mapValues { (_, list) -> list.maxBy { it.createdAt } }
         buildMap {
-            links.forEach { link ->
+            messageIds.forEach { msgId ->
+                val link = byMsgId[msgId]
+                    ?: messageIdToNodeId[msgId]?.let { byNodeId[it] }
+                    ?: return@forEach
                 val block = if (link.blockId.isNotBlank()) studyDao.getBlockById(link.blockId) else null
                 val node = studyDao.getNodeById(link.nodeId)
                 val content = block?.contentMd?.ifBlank { block.plainText } ?: node?.summary.orEmpty()
@@ -404,12 +573,12 @@ class StudyRepository(
                     blockTitle = block?.title.orEmpty(),
                     blockContent = content,
                 )
-                put(link.messageId, ctx)
+                put(msgId, ctx)
             }
         }
     }
 
-    /** 跨期检索：优先调服务端 FTS5，离线或异常自动降级本地 Room 检索。 */
+    /** 跨期检索：优先调服务端 FTS5，离线或异常自动降级本地 Room 检索（严格按助手/资料包隔离）。 */
     suspend fun searchStudy(
         query: String,
         assistantId: String? = null,
@@ -417,7 +586,7 @@ class StudyRepository(
     ): List<StudySearchResultDto> = withContext(Dispatchers.IO) {
         val kw = query.trim()
         if (kw.isEmpty()) return@withContext emptyList()
-        val creds = syncCredentials()
+        val creds = syncCredentials(requireAutoSync = false)
         if (creds != null) {
             val (base, token) = creds
             val remote = runCatching {
@@ -443,7 +612,11 @@ class StudyRepository(
             }.getOrNull()
             if (remote != null) return@withContext remote
         }
-        val blocks = studyDao.searchBlocksLocal(kw)
+        val blocks = studyDao.searchBlocksLocal(
+            query = kw,
+            assistantId = assistantId,
+            packId = packId,
+        )
         val packsById = studyDao.getAllPacks().associateBy { it.id }
         val nodeCache = HashMap<String, StudyNodeEntity?>()
         blocks.map { block ->
@@ -544,5 +717,6 @@ class StudyRepository(
         titlePath = titlePath,
         questionPreview = questionPreview,
         createdAt = createdAt,
+        syncState = StudyQaLinkEntity.SYNC_SYNCED,
     )
 }

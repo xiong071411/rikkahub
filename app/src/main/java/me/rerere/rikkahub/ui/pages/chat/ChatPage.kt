@@ -521,6 +521,7 @@ private fun ChatPageContent(
                                             nodeId = ref.nodeId,
                                             highlightBlockId = ref.blockId.ifBlank { null },
                                             quoteText = ref.quoteText.ifBlank { null },
+                                            fromChat = true,
                                         )
                                     )
                                 },
@@ -589,15 +590,8 @@ private fun ChatPageContent(
                                                 } else {
                                                     "请进一步拆解这个版块的核心内容与常见易错点。"
                                                 }
-                                                val imgPart = ref.attachedAssetLocalPath
-                                                    ?.let { java.io.File(it) }
-                                                    ?.takeIf { it.isFile }
-                                                    ?.let { UIMessagePart.Image(url = it.toURI().toString()) }
-                                                val parts = buildList<UIMessagePart> {
-                                                    if (imgPart != null) add(imgPart)
-                                                    add(UIMessagePart.Text(prompt))
-                                                }
-                                                vm.handleMessageSend(parts)
+                                                // 示意图统一在 ChatVM.handleMessageSend 中复制为托管附件（标准 file:// URI），避免 File.toURI() 前缀不兼容
+                                                vm.handleMessageSend(listOf(UIMessagePart.Text(prompt)))
                                             }
                                         },
                                     ) {
@@ -678,6 +672,7 @@ private fun ChatPageContent(
             containerColor = Color.Transparent,
         ) { innerPadding ->
             val studyQaLinksMap by vm.studyQaLinksByMessageId.collectAsStateWithLifecycle()
+            val studyQaLinksByNodeMap by vm.studyQaLinksByNodeId.collectAsStateWithLifecycle()
             ChatList(
                 innerPadding = innerPadding,
                 conversation = conversation,
@@ -698,6 +693,7 @@ private fun ChatPageContent(
                 resumeBannerDismissed = vm.resumeBannerDismissed,
                 userNavigationNonce = userNavigationNonce,
                 studyQaLinksByMessageId = studyQaLinksMap,
+                studyQaLinksByNodeId = studyQaLinksByNodeMap,
                 onReadingProgressChange = vm::updateReadingProgress,
                 onDismissResumeBanner = vm::dismissResumeBanner,
                 onToggleBlockCollapse = vm::toggleBlockCollapsed,

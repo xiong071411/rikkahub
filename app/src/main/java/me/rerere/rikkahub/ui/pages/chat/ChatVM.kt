@@ -443,6 +443,18 @@ class ChatVM(
             ?.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
             ?: MutableStateFlow(emptyMap())
 
+    // 按 MessageNode ID 索引的答疑标记（原提问编辑生成新分支消息 ID 后仍可回退展示与跳回）
+    val studyQaLinksByNodeId: StateFlow<Map<String, StudyQaLinkEntity>> =
+        studyRepository
+            ?.observeQaLinksByConversation(_conversationId.toString())
+            ?.map { list ->
+                list.filter { it.nodeMsgId.isNotBlank() }
+                    .groupBy { it.nodeMsgId }
+                    .mapValues { (_, items) -> items.maxBy { it.createdAt } }
+            }
+            ?.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+            ?: MutableStateFlow(emptyMap())
+
     // 来自资料中心「问 AI」的待提问引用草稿，仅对当前目标会话生效
     val pendingStudyRef: StateFlow<StudyAskDraft?> =
         studyAskSessionStore
@@ -454,7 +466,13 @@ class ChatVM(
     init {
         studyRepository?.let { repo ->
             viewModelScope.launch {
-                repo.refreshConversationQaLinks(_conversationId.toString())
+                val effectiveAssistantId = assistantId
+                    ?: conversation.value.assistantId.toString().takeIf { it.isNotBlank() }
+                    ?: settingsStore.awaitLoaded().assistantId.toString()
+                // 遵循 autoSyncEnabled 且跳过非学习会话，避免普通聊天产生多余后台请求
+                if (repo.shouldRefreshConversationQaLinks(_conversationId.toString(), effectiveAssistantId)) {
+                    repo.refreshConversationQaLinks(_conversationId.toString())
+                }
             }
         }
     }
@@ -470,14 +488,47 @@ class ChatVM(
      * @param answer 是否触发消息生成，如果为false，则仅添加消息到消息列表中
      */
     fun handleMessageSend(content: List<UIMessagePart>, answer: Boolean = true) {
-        if (content.isEmptyInputMessage()) return
+        val studyDraft = studyAskSessionStore?.pendingDraft?.value
+            ?.takeIf { it.targetConversationId == _conversationId.toString() }
+        val hasPendingStudyImage = !studyDraft?.attachedAssetLocalPath.isNullOrBlank()
+        if (content.isEmptyInputMessage() && !hasPendingStudyImage) return
+
+        val consumedDraft = studyAskSessionStore?.consumeForConversation(_conversationId.toString())
         analytics.logEvent("ai_send_message", null)
         // 发送新消息时收起旧断点提示并清空旧断点
         resumeBannerDismissed = true
         updateReadingProgress(null)
 
-        val studyDraft = studyAskSessionStore?.consumeForConversation(_conversationId.toString())
-        chatService.sendMessage(_conversationId, content, answer, studyAskDraft = studyDraft)
+        val rawAssetPath = consumedDraft?.attachedAssetLocalPath?.takeIf { it.isNotBlank() }
+        if (rawAssetPath == null) {
+            chatService.sendMessage(_conversationId, content, answer, studyAskDraft = consumedDraft)
+            return
+        }
+
+        // 「就图提问」统一在发送入口复制为聊天托管附件副本（生成标准 file:// URI，且删聊天不会误删资料中心缓存）
+        viewModelScope.launch {
+            val chatImageUrl = withContext(Dispatchers.IO) {
+                val srcFile = java.io.File(rawAssetPath)
+                if (!srcFile.isFile) {
+                    null
+                } else {
+                    val srcUri = Uri.fromFile(srcFile)
+                    filesManager.createChatFilesByContents(listOf(srcUri)).firstOrNull()?.toString()
+                        ?: srcUri.toString()
+                }
+            }
+            val finalContent = buildList {
+                if (chatImageUrl != null && content.none { it is UIMessagePart.Image && it.url == chatImageUrl }) {
+                    add(UIMessagePart.Image(url = chatImageUrl))
+                }
+                addAll(content)
+                if (content.isEmptyInputMessage()) {
+                    add(UIMessagePart.Text("请结合这张示意图进行讲解，说明关键条件与易错点。"))
+                }
+            }
+            if (finalContent.isEmptyInputMessage()) return@launch
+            chatService.sendMessage(_conversationId, finalContent, answer, studyAskDraft = consumedDraft)
+        }
     }
 
     fun handleMessageEdit(parts: List<UIMessagePart>, messageId: Uuid) {

@@ -200,6 +200,7 @@ fun ChatMessage(
                             nodeId = studyQaLink.nodeId,
                             highlightBlockId = studyQaLink.blockId.ifBlank { null },
                             quoteText = studyQaLink.quoteText.ifBlank { null },
+                            fromChat = true,
                         )
                     )
                 },

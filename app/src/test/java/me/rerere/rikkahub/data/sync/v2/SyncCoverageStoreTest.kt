@@ -24,6 +24,7 @@ import me.rerere.rikkahub.data.db.migrations.Migration_33_34
 import me.rerere.rikkahub.data.db.migrations.Migration_34_35
 import me.rerere.rikkahub.data.db.migrations.Migration_35_36
 import me.rerere.rikkahub.data.db.migrations.Migration_36_37
+import me.rerere.rikkahub.data.db.migrations.Migration_37_38
 import me.rerere.rikkahub.data.model.SshWorkspaceSettings
 import me.rerere.rikkahub.utils.JsonInstant
 import org.junit.After
@@ -336,7 +337,7 @@ class SyncCoverageStoreTest {
             helper.writableDatabase
             helper.close()
             val db = Room.databaseBuilder(context, AppDatabase::class.java, name)
-                .allowMainThreadQueries().addMigrations(Migration_33_34, Migration_34_35, Migration_35_36, Migration_36_37).build()
+                .allowMainThreadQueries().addMigrations(Migration_33_34, Migration_34_35, Migration_35_36, Migration_36_37, Migration_37_38).build()
             databases.add(db)
             val usage = db.syncCoverageDao().usage()
             val media = db.syncCoverageDao().generatedMedia()

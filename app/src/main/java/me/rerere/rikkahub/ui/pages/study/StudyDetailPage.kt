@@ -1,12 +1,17 @@
 package me.rerere.rikkahub.ui.pages.study
 
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -24,15 +29,19 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -44,11 +53,13 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -57,48 +68,59 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalTextToolbar
 import androidx.compose.ui.platform.TextToolbar
 import androidx.compose.ui.platform.TextToolbarStatus
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.ArrowDown01
 import me.rerere.hugeicons.stroke.ArrowDownDouble
+import me.rerere.hugeicons.stroke.ArrowLeft01
 import me.rerere.hugeicons.stroke.ArrowRight01
 import me.rerere.hugeicons.stroke.ArrowUp01
 import me.rerere.hugeicons.stroke.ArrowUpDouble
 import me.rerere.hugeicons.stroke.Book02
+import me.rerere.hugeicons.stroke.BubbleChat
 import me.rerere.hugeicons.stroke.BubbleChatQuestion
 import me.rerere.hugeicons.stroke.Cancel01
 import me.rerere.hugeicons.stroke.Copy01
 import me.rerere.hugeicons.stroke.Image02
 import me.rerere.hugeicons.stroke.MessageQuestion
+import me.rerere.hugeicons.stroke.Refresh01
 import me.rerere.hugeicons.stroke.Sparkles
+import me.rerere.rikkahub.R
 import me.rerere.rikkahub.Screen
 import me.rerere.rikkahub.data.db.entity.StudyBlockAssetEntity
 import me.rerere.rikkahub.data.db.entity.StudyBlockEntity
 import me.rerere.rikkahub.data.db.entity.StudyQaLinkEntity
-import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.components.richtext.MarkdownBlock
 import me.rerere.rikkahub.ui.components.richtext.SelectableContent
 import me.rerere.rikkahub.ui.components.richtext.ZoomableAsyncImage
 import me.rerere.rikkahub.ui.context.LocalNavController
 import me.rerere.rikkahub.ui.context.LocalToaster
+import me.rerere.rikkahub.ui.theme.CustomColors
 import me.rerere.rikkahub.utils.navigateToChatPage
-import me.rerere.rikkahub.utils.readClipboardText
 import me.rerere.ui.toast.ToastType
 import org.koin.androidx.compose.koinViewModel
 import org.koin.core.parameter.parametersOf
 import java.io.File
 import kotlin.uuid.Uuid
 
+@OptIn(FlowPreview::class)
 @Composable
 fun StudyDetailPage(
     packId: String,
     nodeId: String,
     highlightBlockId: String? = null,
     quoteText: String? = null,
+    fromChat: Boolean = false,
     vm: StudyDetailVM = koinViewModel(parameters = { parametersOf(packId, nodeId) }),
 ) {
     val navController = LocalNavController.current
@@ -112,10 +134,46 @@ fun StudyDetailPage(
     var showOutlineSheet by remember { mutableStateOf(false) }
     var qaPickerLinks by remember { mutableStateOf<List<StudyQaLinkEntity>>(emptyList()) }
     var activeHighlightBlockId by remember(highlightBlockId) { mutableStateOf(highlightBlockId) }
+    var progressRestored by remember(packId, nodeId) { mutableStateOf(false) }
+    val nodeLevelQaLinks = remember(state.nodeQaLinks) {
+        state.nodeQaLinks.filter { it.blockId.isBlank() }
+    }
     val showQuickPager by remember {
         derivedStateOf {
             listState.canScrollForward || listState.canScrollBackward || state.blocks.size > 1
         }
+    }
+    val showReturnToChat = fromChat && navController.hasChatInBackStack()
+
+    // 导航 1.B：从对话直接跳入时，返回先逐级退回上一级资料菜单直至本期目录；顶栏另有「返回对话」快捷入口
+    fun navigateBackToParentOrPop() {
+        if (!fromChat || navController.hasPreviousStudyScreen()) {
+            navController.popBackStack()
+            return
+        }
+        val parentNode = state.breadcrumbs.getOrNull(state.breadcrumbs.size - 2)
+        if (parentNode != null) {
+            navController.replaceTop(
+                Screen.StudyDetail(
+                    packId = packId,
+                    nodeId = parentNode.id,
+                    fromChat = true,
+                ),
+            )
+        } else if (state.node != null || !state.loading) {
+            navController.replaceTop(
+                Screen.StudyHub(
+                    assistantId = state.pack?.assistantId?.ifBlank { null },
+                    initialPackId = packId,
+                ),
+            )
+        } else {
+            navController.popBackStack()
+        }
+    }
+
+    BackHandler(enabled = fromChat && !navController.hasPreviousStudyScreen()) {
+        navigateBackToParentOrPop()
     }
 
     fun jumpToQaLinkSafely(link: StudyQaLinkEntity) {
@@ -174,7 +232,7 @@ fun StudyDetailPage(
         }
     }
 
-    // 回跳到指定 blockId 时自动滚动定位并播放短暂高亮脉冲
+    // 回跳到指定 blockId 时优先滚动定位并播放高亮；否则恢复本地阅读断点
     LaunchedEffect(highlightBlockId, state.blocks) {
         if (!highlightBlockId.isNullOrBlank() && state.blocks.isNotEmpty()) {
             val idx = state.blocks.indexOfFirst { it.id == highlightBlockId }
@@ -185,7 +243,44 @@ fun StudyDetailPage(
                 delay(2200L)
                 activeHighlightBlockId = null
             }
+            progressRestored = true
         }
+    }
+
+    LaunchedEffect(packId, nodeId, highlightBlockId, state.blocks.size) {
+        if (progressRestored || !highlightBlockId.isNullOrBlank() || state.blocks.isEmpty()) return@LaunchedEffect
+        val saved = vm.loadReadingProgress()
+        if (saved != null && (saved.firstVisibleItemIndex > 0 || saved.firstVisibleItemScrollOffset > 0)) {
+            val maxIndex = (state.blocks.size + if (state.children.isNotEmpty()) 2 else 1).coerceAtLeast(0)
+            runCatching {
+                listState.scrollToItem(
+                    saved.firstVisibleItemIndex.coerceIn(0, maxIndex),
+                    saved.firstVisibleItemScrollOffset.coerceAtLeast(0),
+                )
+            }
+        }
+        progressRestored = true
+    }
+
+    // 滚动停顿 500ms 后保存轻量本地阅读断点；回到顶部或已读到底部时自动清除
+    LaunchedEffect(packId, nodeId, progressRestored, state.blocks.size) {
+        if (!progressRestored || state.blocks.isEmpty()) return@LaunchedEffect
+        snapshotFlow {
+            Triple(
+                listState.firstVisibleItemIndex,
+                listState.firstVisibleItemScrollOffset,
+                !listState.canScrollForward,
+            )
+        }
+            .distinctUntilChanged()
+            .debounce(500L)
+            .collect { (idx, offset, atBottom) ->
+                if (atBottom || (idx == 0 && offset < 120)) {
+                    vm.clearReadingProgress()
+                } else {
+                    vm.saveReadingProgress(idx, offset)
+                }
+            }
     }
 
     Scaffold(
@@ -198,8 +293,28 @@ fun StudyDetailPage(
                         overflow = TextOverflow.Ellipsis,
                     )
                 },
-                navigationIcon = { BackButton() },
+                navigationIcon = {
+                    FilledTonalIconButton(
+                        onClick = { navigateBackToParentOrPop() },
+                        shapes = IconButtonDefaults.shapes(),
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = CustomColors.listItemColors.containerColor,
+                        ),
+                    ) {
+                        Icon(
+                            imageVector = HugeIcons.ArrowLeft01,
+                            contentDescription = stringResource(R.string.back),
+                        )
+                    }
+                },
                 actions = {
+                    if (showReturnToChat) {
+                        TextButton(onClick = { navController.popToChat() }) {
+                            Icon(HugeIcons.BubbleChat, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.size(4.dp))
+                            Text("对话", maxLines = 1)
+                        }
+                    }
                     if (state.nodeRawAssets.isNotEmpty()) {
                         TextButton(onClick = { showRawSheet = true }) {
                             Icon(HugeIcons.Image02, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -235,13 +350,18 @@ fun StudyDetailPage(
                                 val targetBlock = activeSelectionBlockId
                                 activeSelectionCopy = null
                                 delegateToolbar.hide()
+                                if (copyAction == null) {
+                                    toaster.show("未能获取选中文本，请重新选中后重试", type = ToastType.Error)
+                                    return@FilledTonalButton
+                                }
                                 scope.launch {
-                                    val before = runCatching { context.readClipboardText() }.getOrDefault("")
-                                    copyAction?.invoke()
-                                    delay(90L)
-                                    val picked = runCatching { context.readClipboardText() }.getOrDefault("")
-                                        .ifBlank { before }
-                                    launchAskAi(blockId = targetBlock, quote = picked)
+                                    val picked = captureSelectionTextFromCopy(context, copyAction)
+                                    if (picked.isNullOrBlank()) {
+                                        // 绝不回退读取旧剪贴板，避免将无关私人剪贴板内容带入 AI 提问
+                                        toaster.show("未能获取选中文本，请重新选中后重试", type = ToastType.Error)
+                                    } else {
+                                        launchAskAi(blockId = targetBlock, quote = picked)
+                                    }
                                 }
                             },
                             modifier = Modifier.weight(1f),
@@ -280,6 +400,47 @@ fun StudyDetailPage(
             return@Scaffold
         }
 
+        if (!state.loading && state.node == null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .padding(horizontal = 24.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = state.errorMessage ?: "未找到该资料节点或尚未同步",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilledTonalButton(onClick = { vm.retry(force = true) }) {
+                            Icon(HugeIcons.Refresh01, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.size(6.dp))
+                            Text("重试加载")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                navController.replaceTop(
+                                    Screen.StudyHub(
+                                        assistantId = state.pack?.assistantId?.ifBlank { null },
+                                        initialPackId = packId,
+                                    ),
+                                )
+                            },
+                        ) {
+                            Text("打开资料目录")
+                        }
+                    }
+                }
+            }
+            return@Scaffold
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -291,21 +452,86 @@ fun StudyDetailPage(
             contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            // 面包屑与来源信息
+            // 可点击面包屑导航条（含最左侧「资料中心」根目录）与来源信息
             item(key = "header") {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (state.breadcrumbs.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
                         Text(
-                            text = state.breadcrumbs.joinToString(" › ") { it.title },
+                            text = "资料中心",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .clip(MaterialTheme.shapes.extraSmall)
+                                .clickable {
+                                    navController.navigate(
+                                        Screen.StudyHub(
+                                            assistantId = state.pack?.assistantId?.ifBlank { null },
+                                            initialPackId = packId,
+                                        ),
+                                    )
+                                }
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
                         )
+                        state.breadcrumbs.forEachIndexed { idx, crumb ->
+                            Text(
+                                text = "›",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            val isCurrent = idx == state.breadcrumbs.lastIndex
+                            Text(
+                                text = crumb.title,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isCurrent) {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                },
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .clip(MaterialTheme.shapes.extraSmall)
+                                    .then(
+                                        if (isCurrent) {
+                                            Modifier
+                                        } else {
+                                            Modifier.clickable {
+                                                navController.navigate(
+                                                    Screen.StudyDetail(
+                                                        packId = packId,
+                                                        nodeId = crumb.id,
+                                                        fromChat = fromChat,
+                                                    ),
+                                                )
+                                            }
+                                        },
+                                    )
+                                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                            )
+                        }
                     }
                     state.node?.subtitle?.takeIf { it.isNotBlank() }?.let { sub ->
                         Text(
                             text = sub,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (state.nodeDiagrams.isEmpty() && nodeLevelQaLinks.isNotEmpty()) {
+                        QaLinksBadge(
+                            label = "本节已答疑 ${nodeLevelQaLinks.size} 次 · 点此回看",
+                            onClick = {
+                                if (nodeLevelQaLinks.size == 1) {
+                                    jumpToQaLinkSafely(nodeLevelQaLinks.first())
+                                } else {
+                                    qaPickerLinks = nodeLevelQaLinks
+                                }
+                            },
                         )
                     }
                     if (!quoteText.isNullOrBlank()) {
@@ -339,7 +565,13 @@ fun StudyDetailPage(
                         state.children.forEach { child ->
                             Surface(
                                 onClick = {
-                                    navController.navigate(Screen.StudyDetail(packId = packId, nodeId = child.id))
+                                    navController.navigate(
+                                        Screen.StudyDetail(
+                                            packId = packId,
+                                            nodeId = child.id,
+                                            fromChat = fromChat,
+                                        ),
+                                    )
                                 },
                                 shape = MaterialTheme.shapes.medium,
                                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -421,11 +653,29 @@ fun StudyDetailPage(
                 )
             }
 
-            // 节点级未归属某单块的示意图
+            // 节点级未归属某单块的示意图及节点级答疑回看入口
             if (state.nodeDiagrams.isNotEmpty()) {
                 item(key = "node_diagrams") {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("本节示意图", style = MaterialTheme.typography.titleSmall)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text("本节示意图", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                            if (nodeLevelQaLinks.isNotEmpty()) {
+                                QaLinksBadge(
+                                    label = "本节已答疑 ${nodeLevelQaLinks.size} 次 · 回看",
+                                    onClick = {
+                                        if (nodeLevelQaLinks.size == 1) {
+                                            jumpToQaLinkSafely(nodeLevelQaLinks.first())
+                                        } else {
+                                            qaPickerLinks = nodeLevelQaLinks
+                                        }
+                                    },
+                                )
+                            }
+                        }
                         state.nodeDiagrams.forEach { asset ->
                             StudyAssetPreviewCard(
                                 asset = asset,
@@ -475,7 +725,13 @@ fun StudyDetailPage(
                             Surface(
                                 onClick = {
                                     showOutlineSheet = false
-                                    navController.navigate(Screen.StudyDetail(packId = packId, nodeId = child.id))
+                                    navController.navigate(
+                                        Screen.StudyDetail(
+                                            packId = packId,
+                                            nodeId = child.id,
+                                            fromChat = fromChat,
+                                        ),
+                                    )
                                 },
                                 shape = MaterialTheme.shapes.medium,
                                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -567,7 +823,7 @@ fun StudyDetailPage(
         }
     }
 
-    // 同一块存在多条答疑记录时供选择跳转
+    // 同一块或本节存在多条答疑记录时供选择跳转（支持滚动，适配手表小屏）
     if (qaPickerLinks.isNotEmpty()) {
         ModalBottomSheet(onDismissRequest = { qaPickerLinks = emptyList() }) {
             Column(
@@ -577,35 +833,45 @@ fun StudyDetailPage(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text("选择要回看的答疑记录", style = MaterialTheme.typography.titleMedium)
-                qaPickerLinks.forEach { link ->
-                    Surface(
-                        onClick = {
-                            val target = link
-                            qaPickerLinks = emptyList()
-                            jumpToQaLinkSafely(target)
-                        },
-                        shape = MaterialTheme.shapes.medium,
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(
+                        items = qaPickerLinks,
+                        key = { it.id },
+                    ) { link ->
+                        Surface(
+                            onClick = {
+                                val target = link
+                                qaPickerLinks = emptyList()
+                                jumpToQaLinkSafely(target)
+                            },
+                            shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text(
-                                text = link.questionPreview.ifBlank { "答疑提问" },
-                                style = MaterialTheme.typography.bodyMedium,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (link.quoteText.isNotBlank()) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
                                 Text(
-                                    text = "引用：${link.quoteText}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
+                                    text = link.questionPreview.ifBlank { "答疑提问" },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                                if (link.quoteText.isNotBlank()) {
+                                    Text(
+                                        text = "引用：${link.quoteText}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                         }
                     }
@@ -764,32 +1030,49 @@ private fun StudyBlockCard(
 
             // 答疑标记胶囊（点击跳回原答疑消息）
             if (qaLinks.isNotEmpty()) {
-                Surface(
+                QaLinksBadge(
+                    label = "已答疑 ${qaLinks.size} 次 · 点此回看",
                     onClick = { onClickQaLinks(qaLinks) },
-                    shape = MaterialTheme.shapes.small,
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Icon(
-                            imageVector = HugeIcons.BubbleChatQuestion,
-                            contentDescription = null,
-                            modifier = Modifier.size(14.dp),
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        )
-                        Text(
-                            text = "已答疑 ${qaLinks.size} 次 · 点此回看",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        )
-                    }
-                }
+                )
             }
         }
     }
+}
+
+@Composable
+private fun QaLinksBadge(
+    label: String,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        shape = MaterialTheme.shapes.small,
+        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(
+                imageVector = HugeIcons.BubbleChatQuestion,
+                contentDescription = null,
+                modifier = Modifier.size(14.dp),
+                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+            )
+        }
+    }
+}
+
+private sealed interface AssetLoadState {
+    data object Loading : AssetLoadState
+    data class Loaded(val file: File) : AssetLoadState
+    data object Failed : AssetLoadState
 }
 
 @Composable
@@ -798,8 +1081,19 @@ private fun StudyAssetPreviewCard(
     resolveAssetFile: suspend (StudyBlockAssetEntity) -> File?,
     onAsk: (() -> Unit)?,
 ) {
-    val file by produceState<File?>(initialValue = null, key1 = asset.assetId) {
-        value = resolveAssetFile(asset)
+    var retryNonce by remember(asset.assetId) { mutableIntStateOf(0) }
+    val loadState by produceState<AssetLoadState>(
+        initialValue = AssetLoadState.Loading,
+        key1 = asset.assetId,
+        key2 = retryNonce,
+    ) {
+        value = AssetLoadState.Loading
+        val resolved = resolveAssetFile(asset)
+        value = if (resolved != null && resolved.isFile) {
+            AssetLoadState.Loaded(resolved)
+        } else {
+            AssetLoadState.Failed
+        }
     }
 
     Surface(
@@ -812,23 +1106,42 @@ private fun StudyAssetPreviewCard(
             modifier = Modifier.padding(8.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            if (file != null) {
-                ZoomableAsyncImage(
-                    model = file?.toURI()?.toString(),
-                    contentDescription = asset.caption.ifBlank { asset.humanLoc },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 80.dp, max = 280.dp)
-                        .clip(MaterialTheme.shapes.small),
-                )
-            } else {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(96.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+            when (val current = loadState) {
+                is AssetLoadState.Loaded -> {
+                    ZoomableAsyncImage(
+                        model = current.file,
+                        contentDescription = asset.caption.ifBlank { asset.humanLoc },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 80.dp, max = 280.dp)
+                            .clip(MaterialTheme.shapes.small),
+                    )
+                }
+
+                AssetLoadState.Loading -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(96.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                    }
+                }
+
+                AssetLoadState.Failed -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(96.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        TextButton(onClick = { retryNonce++ }) {
+                            Icon(HugeIcons.Refresh01, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.size(4.dp))
+                            Text("图片加载失败，点击重试")
+                        }
+                    }
                 }
             }
             Row(
@@ -864,6 +1177,44 @@ private fun StudyAssetPreviewCard(
                 }
             }
         }
+    }
+}
+
+/**
+ * 通过剪贴板变更监听严格捕获本次划词复制的新文本，绝不回退读取旧剪贴板内容，避免隐私泄露。
+ */
+private suspend fun captureSelectionTextFromCopy(
+    context: Context,
+    copyAction: () -> Unit,
+): String? {
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
+    val beforeTs = runCatching { clipboard.primaryClipDescription?.timestamp ?: -1L }.getOrDefault(-1L)
+    val changed = CompletableDeferred<Boolean>()
+    val listener = ClipboardManager.OnPrimaryClipChangedListener {
+        if (!changed.isCompleted) changed.complete(true)
+    }
+    return try {
+        clipboard.addPrimaryClipChangedListener(listener)
+        copyAction()
+        val signaled = withTimeoutOrNull(350L) { changed.await() } == true
+        val afterTs = runCatching { clipboard.primaryClipDescription?.timestamp ?: -1L }.getOrDefault(-1L)
+        if (!signaled && afterTs == beforeTs) {
+            null
+        } else {
+            runCatching {
+                clipboard.primaryClip
+                    ?.takeIf { it.itemCount > 0 }
+                    ?.getItemAt(0)
+                    ?.coerceToText(context)
+                    ?.toString()
+                    ?.trim()
+                    ?.takeIf { it.isNotBlank() }
+            }.getOrNull()
+        }
+    } catch (_: Throwable) {
+        null
+    } finally {
+        runCatching { clipboard.removePrimaryClipChangedListener(listener) }
     }
 }
 

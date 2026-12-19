@@ -64,6 +64,34 @@ class Navigator(private val backStack: MutableList<NavKey>) {
     fun popBackStack() {
         if (backStack.size > 1) backStack.removeLastOrNull()
     }
+
+    /** 替换栈顶页面，避免从对话退回上级资料菜单时堆积多余返回栈帧。 */
+    fun replaceTop(screen: Screen) {
+        if (backStack.isNotEmpty()) {
+            backStack[backStack.lastIndex] = screen
+        } else {
+            backStack.add(screen)
+        }
+    }
+
+    /** 判断当前页面前一个栈帧是否属于资料中心（决定返回键是正常出栈还是按上级节点替换）。 */
+    fun hasPreviousStudyScreen(): Boolean {
+        val prev = backStack.getOrNull(backStack.lastIndex - 1) ?: return false
+        return prev is Screen.StudyDetail || prev is Screen.StudyHub
+    }
+
+    /** 判断返回栈中是否存在聊天页，用于展示「返回对话」快捷入口。 */
+    fun hasChatInBackStack(): Boolean = backStack.any { it is Screen.Chat }
+
+    /** 弹出栈顶直到回到最近的聊天页；栈中无聊天页时返回 false。 */
+    fun popToChat(): Boolean {
+        val targetIndex = backStack.indexOfLast { it is Screen.Chat }
+        if (targetIndex == -1) return false
+        while (backStack.size - 1 > targetIndex) {
+            backStack.removeLastOrNull()
+        }
+        return true
+    }
 }
 
 class NavigateOptionsBuilder {

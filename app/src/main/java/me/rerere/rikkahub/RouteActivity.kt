@@ -756,7 +756,10 @@ class RouteActivity : ComponentActivity() {
                             }
 
                             entry<Screen.StudyHub> { key ->
-                                StudyHubPage(assistantId = key.assistantId)
+                                StudyHubPage(
+                                    assistantId = key.assistantId,
+                                    initialPackId = key.initialPackId,
+                                )
                             }
 
                             entry<Screen.StudyDetail> { key ->
@@ -765,6 +768,7 @@ class RouteActivity : ComponentActivity() {
                                     nodeId = key.nodeId,
                                     highlightBlockId = key.highlightBlockId,
                                     quoteText = key.quoteText,
+                                    fromChat = key.fromChat,
                                 )
                             }
                         }
@@ -1016,7 +1020,10 @@ sealed interface Screen : NavKey {
     data object Stats : Screen
 
     @Serializable
-    data class StudyHub(val assistantId: String? = null) : Screen
+    data class StudyHub(
+        val assistantId: String? = null,
+        val initialPackId: String? = null,
+    ) : Screen
 
     @Serializable
     data class StudyDetail(
@@ -1024,5 +1031,7 @@ sealed interface Screen : NavKey {
         val nodeId: String,
         val highlightBlockId: String? = null,
         val quoteText: String? = null,
+        /** 是否直接由聊天页跳入（true 时返回键逐级回到上级资料菜单直至资料目录，顶栏显示「返回对话」） */
+        val fromChat: Boolean = false,
     ) : Screen
 }

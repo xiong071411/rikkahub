@@ -122,9 +122,10 @@ val viewModelModule = module {
     viewModelOf(::FavoriteVM)
     viewModelOf(::SearchVM)
     viewModelOf(::StatsVM)
-    viewModel<StudyHubVM> {
+    viewModel<StudyHubVM> { params ->
         StudyHubVM(
-            assistantId = it.getOrNull(),
+            assistantId = params.getOrNull(0),
+            initialPackId = params.getOrNull(1),
             studyRepository = get(),
             json = get(),
         )
@@ -135,6 +136,7 @@ val viewModelModule = module {
             nodeId = params[1],
             studyRepository = get(),
             studyAskSessionStore = get(),
+            readingProgressStore = get(),
         )
     }
 }

@@ -149,6 +149,8 @@ data class StudyAskDraft(
     val quoteText: String,
     val subject: String,
     val attachedAssetLocalPath: String? = null,
+    /** 是否将目标会话绑定为本期/学科默认答疑会话；选择「新开独立会话」时为 false */
+    val bindDefaultConversation: Boolean = true,
 )
 
 /** 拼接发往上游 LLM 的隐式资料引用上下文（限长防撑爆上下文窗口）。 */

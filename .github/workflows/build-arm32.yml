@@ -17,11 +17,15 @@ on:
         default: false
         type: boolean
 
+concurrency:
+  group: build-arm-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
 jobs:
-  build:
+  # Job 1：全部单元测试与 FTS 编译回归（与 3 路 APK 打包并行执行）
+  test:
+    name: Test Regressions
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
 
     steps:
       - uses: actions/checkout@v4
@@ -36,6 +40,9 @@ jobs:
           java-version: '21'
         env:
           GITHUB_TOKEN: ${{ github.token }}
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
 
       - name: Set up pnpm
         uses: pnpm/action-setup@v4
@@ -133,8 +140,195 @@ jobs:
           echo "storePassword=123456" >> local.properties
           echo "keyAlias=rikkahub" >> local.properties
           echo "keyPassword=123456" >> local.properties
+          chmod +x gradlew
+
+      - name: Test app sync, study hub, image rotation and settings recovery
+        run: |
+          ./gradlew :app:testCoexistNormalDebugUnitTest -PtargetAbis=arm64-v8a -PincludeUniversal=false --tests '*Sync*' --tests '*Study*' --tests '*MemoryRepositoryTest' --tests '*MemoryConsolidat*' --tests '*MemoryPromptTest' --tests '*MemoryToolsTest' --tests '*ChatInputStateTest' --tests '*MarkdownUtilsTest' --tests '*BatchImageRotation*' --tests '*ConversationToolsTest' --tests '*SettingsStoreTest' --tests '*WorkspaceTerminalControlsTest' --tests '*MessageBlockParserTest' --tests '*ChatFlatListModelTest' --tests '*ChatMessageCotTest' --tests '*ChatReadingProgressStoreTest' --tests '*ChatListPreviewNavigationTest' \
+            --max-workers=3 --build-cache -Pkotlin.compiler.execution.strategy=in-process \
+            '-Dorg.gradle.jvmargs=-Xmx5g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8' --stacktrace
+
+      - name: Compile FTS instrumentation regressions
+        run: |
+          ./gradlew :app:compileCoexistNormalDebugAndroidTestKotlin -PtargetAbis=arm64-v8a -PincludeUniversal=false \
+            --max-workers=3 --build-cache -Pkotlin.compiler.execution.strategy=in-process \
+            '-Dorg.gradle.jvmargs=-Xmx5g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8' --stacktrace
+
+      - name: Test image crop regressions
+        run: |
+          ./gradlew :ui:testDebugUnitTest \
+            --tests '*ImageCropStateTest' --tests '*FunctionPlotSpecTest' \
+            --tests '*ChemicalStructureSpecTest' --tests '*VisualDiagramSpecTest' --tests '*DiagramZoomStateTest' \
+            --max-workers=3 --build-cache -Pkotlin.compiler.execution.strategy=in-process \
+            '-Dorg.gradle.jvmargs=-Xmx5g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8' --stacktrace
+
+      - name: Test terminal emulator regressions
+        run: |
+          ./gradlew :terminal:testDebugUnitTest \
+            --tests '*TerminalTest' --tests '*KeyHandlerTest' --tests '*DecSetTest' \
+            --max-workers=3 --build-cache -Pkotlin.compiler.execution.strategy=in-process \
+            '-Dorg.gradle.jvmargs=-Xmx5g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8' --stacktrace
+
+      - name: Test AI regressions
+        run: |
+          ./gradlew :ai:testDebugUnitTest --tests '*QuotaQueryRunnerTest' --tests '*ChatCompletionsStreamDecoderNullTest' --tests '*ResponseApiStreamDecoderTest' --tests '*ResponseApiRequestMessageTest' --tests '*StreamTraceReplayTest' --tests '*ModelFilterTest' --tests '*AgentLoopTest' --tests '*ProviderMessageGroupingTest' --tests '*GoogleRequestMessageTest' --tests '*GoogleThinkingConfigTest' --tests '*GoogleThoughtSignaturePartTest' --tests '*ClaudeRequestMessageTest' --tests '*ClaudeThinkingReplayTest' --tests '*ClaudePromptCacheRequestTest' \
+            --max-workers=3 --build-cache -Pkotlin.compiler.execution.strategy=in-process \
+            '-Dorg.gradle.jvmargs=-Xmx5g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8' --stacktrace
+
+      - name: Archive database schemas
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rikkahub-database-schemas
+          path: app/schemas/**/*.json
+
+      - name: Archive test results
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rikkahub-test-results
+          path: |
+            app/build/test-results/testCoexistNormalDebugUnitTest/*.xml
+            ai/build/test-results/testDebugUnitTest/*.xml
+
+  # Job 2：3 路并行构建目标 ARM Release APK（每台 Runner 只编一个包，64 位跳过 NDK 编译）
+  build-apk:
+    name: Build ${{ matrix.flavor }} (${{ matrix.abi }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - flavor: github
+            task: assembleGithubRelease
+            abi: armeabi-v7a
+            need_libsimple32: true
+          - flavor: coexist
+            task: assembleCoexistRelease
+            abi: armeabi-v7a
+            need_libsimple32: true
+          - flavor: coexistNormal
+            task: assembleCoexistNormalRelease
+            abi: arm64-v8a
+            need_libsimple32: false
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'jetbrains'
+          java-version: '21'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web-ui/pnpm-lock.yaml
+
+      - name: Install web-ui dependencies
+        working-directory: web-ui
+        run: pnpm install --frozen-lockfile
+
+      - name: Prepare keystore & google-services
+        run: |
+          if [ ! -f app/google-services.json ]; then
+            cat << 'EOF' > app/google-services.json
+            {
+              "project_info": {
+                "project_number": "103948572019",
+                "project_id": "rikkahub-app",
+                "storage_bucket": "rikkahub-app.appspot.com"
+              },
+              "client": [
+                {
+                  "client_info": {
+                    "mobilesdk_app_id": "1:103948572019:android:abcdef0123456789",
+                    "android_client_info": {
+                      "package_name": "me.rerere.rikkahub"
+                    }
+                  },
+                  "oauth_client": [],
+                  "api_key": [
+                    {
+                      "current_key": "AIzaSyA0B1C2D3E4F5G6H7I8J9K0L1M2N3O4P5Q"
+                    }
+                  ],
+                  "services": {
+                    "appinvite_service": {
+                      "other_platform_oauth_client": []
+                    }
+                  }
+                },
+                {
+                  "client_info": {
+                    "mobilesdk_app_id": "1:103948572019:android:abcdef012345678a",
+                    "android_client_info": {
+                      "package_name": "me.rerere.rikkahub.coexist"
+                    }
+                  },
+                  "oauth_client": [],
+                  "api_key": [
+                    {
+                      "current_key": "AIzaSyA0B1C2D3E4F5G6H7I8J9K0L1M2N3O4P5Q"
+                    }
+                  ],
+                  "services": {
+                    "appinvite_service": {
+                      "other_platform_oauth_client": []
+                    }
+                  }
+                },
+                {
+                  "client_info": {
+                    "mobilesdk_app_id": "1:103948572019:android:abcdef012345678b",
+                    "android_client_info": {
+                      "package_name": "me.rerere.rikkahub.coexist.normal"
+                    }
+                  },
+                  "oauth_client": [],
+                  "api_key": [
+                    {
+                      "current_key": "AIzaSyA0B1C2D3E4F5G6H7I8J9K0L1M2N3O4P5Q"
+                    }
+                  ],
+                  "services": {
+                    "appinvite_service": {
+                      "other_platform_oauth_client": []
+                    }
+                  }
+                }
+              ],
+              "configuration_version": "1"
+            }
+          EOF
+          fi
+
+          # 固定沿用仓库签名；缺失时直接失败，禁止生成无法覆盖安装的随机签名。
+          test -f app/release.jks || { echo "Missing release keystore"; exit 1; }
+          echo "storeFile=release.jks" > local.properties
+          echo "storePassword=123456" >> local.properties
+          echo "keyAlias=rikkahub" >> local.properties
+          echo "keyPassword=123456" >> local.properties
+          chmod +x gradlew
 
       - name: Build 32-bit libsimple.so (armeabi-v7a)
+        if: matrix.need_libsimple32 == true
         run: |
           if [ -n "$ANDROID_NDK_LATEST_HOME" ]; then
             NDK_PATH="$ANDROID_NDK_LATEST_HOME"
@@ -158,52 +352,80 @@ jobs:
           find /tmp/simple-build-armeabi-v7a -name "libsimple.so" -exec cp {} app/src/main/jniLibs/armeabi-v7a/ \;
           ls -la app/src/main/jniLibs/armeabi-v7a/libsimple.so
 
-      - name: Test app sync, study hub, image rotation and settings recovery
+      - name: Build ${{ matrix.task }} (${{ matrix.abi }})
         run: |
-          chmod +x gradlew
-          ./gradlew :app:testCoexistNormalDebugUnitTest -PtargetAbis=arm64-v8a -PincludeUniversal=false --tests '*Sync*' --tests '*Study*' --tests '*MemoryRepositoryTest' --tests '*MemoryConsolidat*' --tests '*MemoryPromptTest' --tests '*MemoryToolsTest' --tests '*ChatInputStateTest' --tests '*MarkdownUtilsTest' --tests '*BatchImageRotation*' --tests '*ConversationToolsTest' --tests '*SettingsStoreTest' --tests '*WorkspaceTerminalControlsTest' --tests '*MessageBlockParserTest' --tests '*ChatFlatListModelTest' --tests '*ChatMessageCotTest' --tests '*ChatReadingProgressStoreTest' --tests '*ChatListPreviewNavigationTest' \
-            --max-workers=2 --no-parallel -Pkotlin.compiler.execution.strategy=in-process \
-            '-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8' --stacktrace
+          ./gradlew ${{ matrix.task }} \
+            -PtargetAbis=${{ matrix.abi }} -PincludeUniversal=false \
+            --max-workers=3 --build-cache -Pkotlin.compiler.execution.strategy=in-process \
+            '-Dorg.gradle.jvmargs=-Xmx5g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8' --stacktrace
 
-      - name: Compile FTS instrumentation regressions
-        run: |
-          ./gradlew :app:compileCoexistNormalDebugAndroidTestKotlin -PtargetAbis=arm64-v8a -PincludeUniversal=false \
-            --max-workers=2 --no-parallel -Pkotlin.compiler.execution.strategy=in-process \
-            '-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8' --stacktrace
+      - name: Upload single APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-${{ matrix.flavor }}
+          retention-days: 1
+          if-no-files-found: error
+          path: app/build/outputs/apk/${{ matrix.flavor }}/release/*.apk
 
-      - name: Test image crop regressions
-        run: |
-          ./gradlew :ui:testDebugUnitTest \
-            --tests '*ImageCropStateTest' --tests '*FunctionPlotSpecTest' \
-            --tests '*ChemicalStructureSpecTest' --tests '*VisualDiagramSpecTest' --tests '*DiagramZoomStateTest' \
-            --max-workers=2 --no-parallel -Pkotlin.compiler.execution.strategy=in-process \
-            '-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8' --stacktrace
+      - name: Upload single mapping artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mapping-${{ matrix.flavor }}
+          retention-days: 1
+          if-no-files-found: ignore
+          path: app/build/outputs/mapping/${{ matrix.flavor }}Release/mapping.txt
 
-      - name: Test terminal emulator regressions
-        run: |
-          ./gradlew :terminal:testDebugUnitTest \
-            --tests '*TerminalTest' --tests '*KeyHandlerTest' --tests '*DecSetTest' \
-            --max-workers=2 --no-parallel -Pkotlin.compiler.execution.strategy=in-process \
-            '-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8' --stacktrace
+  # Job 3：汇聚门禁（仅当测试与 3 路 APK 全绿后统一校验签名/ELF/DEX 并归档发版）
+  verify-and-release:
+    name: Verify & Package Release
+    needs: [test, build-apk]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
-      - name: Test AI regressions
-        run: |
-          ./gradlew :ai:testDebugUnitTest --tests '*QuotaQueryRunnerTest' --tests '*ChatCompletionsStreamDecoderNullTest' --tests '*ResponseApiStreamDecoderTest' --tests '*ResponseApiRequestMessageTest' --tests '*StreamTraceReplayTest' --tests '*ModelFilterTest' --tests '*AgentLoopTest' --tests '*ProviderMessageGroupingTest' --tests '*GoogleRequestMessageTest' --tests '*GoogleThinkingConfigTest' --tests '*GoogleThoughtSignaturePartTest' --tests '*ClaudeRequestMessageTest' --tests '*ClaudeThinkingReplayTest' --tests '*ClaudePromptCacheRequestTest' \
-            --max-workers=2 --no-parallel -Pkotlin.compiler.execution.strategy=in-process \
-            '-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8' --stacktrace
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
 
-      - name: Build targeted ARM release variants
-        run: |
-          # 50% 微缩版（手表专用）：仅构建 32 位 armeabi-v7a
-          ./gradlew assembleGithubRelease assembleCoexistRelease \
-            -PtargetAbis=armeabi-v7a -PincludeUniversal=false \
-            --max-workers=2 --no-parallel -Pkotlin.compiler.execution.strategy=in-process \
-            '-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8' --stacktrace
-          # 100% 原比例共存版（手机专用）：仅构建 64 位 arm64-v8a
-          ./gradlew assembleCoexistNormalRelease \
-            -PtargetAbis=arm64-v8a -PincludeUniversal=false \
-            --max-workers=2 --no-parallel -Pkotlin.compiler.execution.strategy=in-process \
-            '-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8' --stacktrace
+      - name: Download github APK
+        uses: actions/download-artifact@v4
+        with:
+          name: apk-github
+          path: app/build/outputs/apk/github/release
+
+      - name: Download coexist APK
+        uses: actions/download-artifact@v4
+        with:
+          name: apk-coexist
+          path: app/build/outputs/apk/coexist/release
+
+      - name: Download coexistNormal APK
+        uses: actions/download-artifact@v4
+        with:
+          name: apk-coexistNormal
+          path: app/build/outputs/apk/coexistNormal/release
+
+      - name: Download github mapping
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: mapping-github
+          path: app/build/outputs/mapping/githubRelease
+
+      - name: Download coexist mapping
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: mapping-coexist
+          path: app/build/outputs/mapping/coexistRelease
+
+      - name: Download coexistNormal mapping
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: mapping-coexistNormal
+          path: app/build/outputs/mapping/coexistNormalRelease
 
       - name: List APK outputs
         run: |
@@ -221,7 +443,7 @@ jobs:
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
           VERSION_CODE=$(grep -oP 'versionCode\s*=\s*\K[0-9]+' app/build.gradle.kts | head -n 1)
           echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
-          echo "Detected versionName=${VERSION_NAME}"
+          echo "Detected versionName=${VERSION_NAME} versionCode=${VERSION_CODE}"
 
       - name: Verify every release APK
         run: |
@@ -248,22 +470,6 @@ jobs:
           name: rikkahub-mapping-${{ steps.app_meta.outputs.version_name }}
           if-no-files-found: error
           path: app/build/outputs/mapping/*Release/mapping.txt
-
-      - name: Archive database schemas
-        uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: rikkahub-database-schemas
-          path: app/schemas/**/*.json
-
-      - name: Archive test results
-        uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: rikkahub-test-results
-          path: |
-            app/build/test-results/testCoexistNormalDebugUnitTest/*.xml
-            ai/build/test-results/testDebugUnitTest/*.xml
 
       - name: Create Release
         uses: softprops/action-gh-release@v2

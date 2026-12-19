@@ -7,9 +7,9 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
@@ -37,10 +37,11 @@ data class StudyHubUiState(
 
 class StudyHubVM(
     private val assistantId: String?,
+    private val initialPackId: String? = null,
     private val studyRepository: StudyRepository,
     private val json: Json,
 ) : ViewModel() {
-    private val _selectedPackId = MutableStateFlow<String?>(null)
+    private val _selectedPackId = MutableStateFlow<String?>(initialPackId)
     private val _selectedSubject = MutableStateFlow("")
     private val _isRefreshing = MutableStateFlow(false)
     private val _isSearching = MutableStateFlow(false)
@@ -141,8 +142,9 @@ class StudyHubVM(
     init {
         refresh(forceBundle = false)
         viewModelScope.launch {
-            activePackId.map { it }.collect { pid ->
+            activePackId.distinctUntilChanged().collect { pid ->
                 if (pid != null) {
+                    // StudyRepository 内部按 packId 加锁去重，避免切换或并发刷新重复下载整包
                     studyRepository.syncPackBundle(pid, force = false)
                 }
             }
@@ -152,9 +154,6 @@ class StudyHubVM(
     fun selectPack(packId: String) {
         _selectedPackId.value = packId
         _selectedSubject.value = ""
-        viewModelScope.launch {
-            studyRepository.syncPackBundle(packId, force = false)
-        }
     }
 
     fun selectSubject(subject: String) {

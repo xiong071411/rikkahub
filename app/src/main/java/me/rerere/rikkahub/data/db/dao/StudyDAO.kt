@@ -29,6 +29,12 @@ interface StudyDAO {
     @Query("SELECT * FROM study_pack")
     suspend fun getAllPacks(): List<StudyPackEntity>
 
+    @Query("SELECT COUNT(*) FROM study_pack")
+    suspend fun countAllPacks(): Int
+
+    @Query("SELECT COUNT(*) FROM study_pack WHERE assistantId = :assistantId OR assistantId = ''")
+    suspend fun countPacksForAssistant(assistantId: String): Int
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertPack(pack: StudyPackEntity)
 
@@ -110,6 +116,19 @@ interface StudyDAO {
     @Query("SELECT * FROM study_qa_link WHERE conversationId = :conversationId")
     suspend fun getQaLinksByConversation(conversationId: String): List<StudyQaLinkEntity>
 
+    @Query("SELECT COUNT(*) FROM study_qa_link WHERE conversationId = :conversationId")
+    suspend fun countQaLinksByConversation(conversationId: String): Int
+
+    /** 查询所有尚未获得远端确认的本地答疑记录，按创建时间正序补推。 */
+    @Query("SELECT * FROM study_qa_link WHERE syncState = 1 ORDER BY createdAt ASC")
+    suspend fun getPendingQaLinks(): List<StudyQaLinkEntity>
+
+    @Query("SELECT * FROM study_qa_link WHERE packId = :packId AND syncState = 1 ORDER BY createdAt ASC")
+    suspend fun getPendingQaLinksByPack(packId: String): List<StudyQaLinkEntity>
+
+    @Query("UPDATE study_qa_link SET syncState = 0 WHERE id = :linkId")
+    suspend fun markQaLinkSynced(linkId: String)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertQaLink(link: StudyQaLinkEntity)
 
@@ -125,25 +144,54 @@ interface StudyDAO {
     @Query("DELETE FROM study_qa_link WHERE packId = :packId")
     suspend fun deleteQaLinksByPack(packId: String)
 
+    /** 刷新资料包时仅清理已同步的旧记录，避免覆盖或丢弃尚未推送成功的离线答疑记录。 */
+    @Query("DELETE FROM study_qa_link WHERE packId = :packId AND syncState = 0")
+    suspend fun deleteSyncedQaLinksByPack(packId: String)
+
     @Query("SELECT COUNT(*) FROM study_qa_link WHERE packId = :packId AND EXISTS (SELECT 1 FROM ConversationEntity c WHERE c.id = study_qa_link.conversationId)")
     suspend fun countActiveQaLinksByPack(packId: String): Int
 
+    /**
+     * 离线搜索关联 study_pack 强制校验助手与资料包边界，防止搜到其他助手或已下架资料残留。
+     */
     @Query(
         """
         SELECT b.* FROM study_block b
+        INNER JOIN study_pack p ON p.id = b.packId
         LEFT JOIN study_node n ON n.id = b.nodeId
-        WHERE b.title LIKE '%' || :query || '%'
-           OR b.plainText LIKE '%' || :query || '%'
-           OR b.contentMd LIKE '%' || :query || '%'
-           OR COALESCE(n.title, '') LIKE '%' || :query || '%'
+        WHERE (:assistantId IS NULL OR :assistantId = '' OR p.assistantId = :assistantId OR p.assistantId = '')
+          AND (:packId IS NULL OR :packId = '' OR b.packId = :packId)
+          AND (
+              b.title LIKE '%' || :query || '%'
+              OR b.plainText LIKE '%' || :query || '%'
+              OR b.contentMd LIKE '%' || :query || '%'
+              OR COALESCE(n.title, '') LIKE '%' || :query || '%'
+          )
         ORDER BY b.updatedAt DESC
         LIMIT :limit
         """,
     )
-    suspend fun searchBlocksLocal(query: String, limit: Int = 40): List<StudyBlockEntity>
+    suspend fun searchBlocksLocal(
+        query: String,
+        assistantId: String? = null,
+        packId: String? = null,
+        limit: Int = 40,
+    ): List<StudyBlockEntity>
 
     /**
-     * 原子替换某期资料包的结构、内容块与远端答疑标记，确保云端已清理的失效标记同步移除。
+     * 事务级联删除已下架资料包及全部子表缓存，防止离线搜索命中有残余内容。
+     */
+    @Transaction
+    suspend fun deletePackCascade(packId: String) {
+        deletePackById(packId)
+        deleteNodesByPack(packId)
+        deleteBlocksByPack(packId)
+        deleteAssetsByPack(packId)
+        deleteQaLinksByPack(packId)
+    }
+
+    /**
+     * 原子替换某期资料包的结构、内容块与已确认远端答疑标记，同时保留本地尚未上传成功的待补推记录。
      */
     @Transaction
     suspend fun replacePackBundle(
@@ -153,11 +201,14 @@ interface StudyDAO {
         assets: List<StudyBlockAssetEntity>,
         remoteQaLinks: List<StudyQaLinkEntity>,
     ) {
-        upsertPack(pack)
+        val pendingLinks = getPendingQaLinksByPack(pack.id)
+        val remoteIds = remoteQaLinks.mapTo(HashSet()) { it.id }
+        val keepPendingCount = pendingLinks.count { it.id !in remoteIds }
+        upsertPack(pack.copy(qaCount = maxOf(pack.qaCount, remoteQaLinks.size + keepPendingCount)))
         deleteNodesByPack(pack.id)
         deleteBlocksByPack(pack.id)
         deleteAssetsByPack(pack.id)
-        deleteQaLinksByPack(pack.id)
+        deleteSyncedQaLinksByPack(pack.id)
         if (nodes.isNotEmpty()) insertNodes(nodes)
         if (blocks.isNotEmpty()) insertBlocks(blocks)
         if (assets.isNotEmpty()) insertAssets(assets)

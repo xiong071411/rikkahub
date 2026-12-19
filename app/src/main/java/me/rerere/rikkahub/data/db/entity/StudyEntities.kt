@@ -1,5 +1,6 @@
 package me.rerere.rikkahub.data.db.entity
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
@@ -118,4 +119,18 @@ data class StudyQaLinkEntity(
     val titlePath: String,
     val questionPreview: String,
     val createdAt: Long,
-)
+    /** 同步状态：0 已确认同步，1 待补推至服务端（防止刷新资料包抹除离线答疑记录） */
+    @ColumnInfo(defaultValue = "0")
+    val syncState: Int = SYNC_SYNCED,
+    /** 是否绑定本期/学科默认答疑会话；false 表示用户选择了独立会话 */
+    @ColumnInfo(defaultValue = "1")
+    val bindDefaultConversation: Boolean = true,
+    /** 所属学科，供离线队列补推时精确回传学科绑定信息 */
+    @ColumnInfo(defaultValue = "")
+    val subject: String = "",
+) {
+    companion object {
+        const val SYNC_SYNCED = 0
+        const val SYNC_PENDING_PUSH = 1
+    }
+}
