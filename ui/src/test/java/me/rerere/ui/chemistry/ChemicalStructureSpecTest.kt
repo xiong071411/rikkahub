@@ -8,6 +8,19 @@ import org.junit.Test
 
 class ChemicalStructureSpecTest {
     @Test
+    fun teachingDiagramRestoresHydrogensAndCarbonLabels() {
+        listOf("CCC" to 8, "CCO" to 6, "COC" to 6, "C=C" to 4, "C#C" to 2, "c1ccccc1" to 6,
+            "[H]C([H])([H])C([H])([H])C([H])([H])[H]" to 8).forEach { (smiles, hydrogens) ->
+            val source = buildChemicalMoleculeDiagram(ChemicalMoleculeSpec(smiles, null))
+            val diagram = source.teachingView("auto", emptySet(), false, emptySet(), 0)
+            assertEquals(hydrogens, diagram.atoms.count { it.label == "H" })
+            assertEquals(source.bonds.size + hydrogens, diagram.bonds.size)
+            assertEquals(0, diagram.atoms.count { it.label.isNullOrEmpty() })
+            assertEquals(source, source.teachingView("original", emptySet(), false, emptySet(), 0))
+        }
+    }
+
+    @Test
     fun `parses and lays out benzene with alternating bonds`() {
         val spec = ChemicalStructureSpec.fromJson(
             """{"version":1,"type":"molecule","name":"Benzene","smiles":"c1ccccc1"}""",

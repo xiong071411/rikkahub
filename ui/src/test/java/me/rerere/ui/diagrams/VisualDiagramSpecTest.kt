@@ -11,6 +11,13 @@ import org.junit.Test
 
 class VisualDiagramSpecTest {
     @Test
+    fun projectedConeHasBackArcAndLabels() {
+        val parsed = VisualDiagramSpec.fromJson("""{"version":2,"width":120,"height":100,"elements":[{"type":"cone","center":[60,76],"apex":[60,10],"rx":42,"ry":12,"heightLabel":"h","radiusLabel":"r"}]}""")!!
+        assertEquals(2, parsed.elements.filterIsInstance<VisualDiagramElement.Label>().size)
+        assertEquals(1, parsed.elements.filterIsInstance<VisualDiagramElement.Shape>().count { it.dashed })
+    }
+
+    @Test
     fun `parses a bounded physics diagram with force arrows and labels`() {
         val spec = VisualDiagramSpec.fromJson(
             """{"version":1,"width":100,"height":70,"elements":[{"type":"arrow","from":[50,48],"to":[50,12],"color":"red"},{"type":"polygon","points":[[40,40],[60,40],[60,55],[40,55]],"fill":"secondary"},{"type":"text","at":[56,12],"text":"N","align":"start"}]}""",

@@ -21,47 +21,7 @@ type RehypePlugins = React.ComponentProps<typeof Streamdown>["rehypePlugins"];
 
 const REMARK_PLUGINS = [remarkGfm, remarkMath];
 
-// Regex patterns for preprocessing
-const INLINE_LATEX_REGEX = /\\\((.+?)\\\)/g;
-const BLOCK_LATEX_REGEX = /\\\[(.+?)\\\]/gs;
-const CODE_BLOCK_REGEX = /```[\s\S]*?```|`[^`\n]*`/g;
-
-// Preprocess markdown content
-function preProcess(content: string): string {
-  // Find all code block positions
-  const codeBlocks: { start: number; end: number }[] = [];
-  let match;
-  const codeBlockRegex = new RegExp(CODE_BLOCK_REGEX.source, "g");
-  while ((match = codeBlockRegex.exec(content)) !== null) {
-    codeBlocks.push({ start: match.index, end: match.index + match[0].length });
-  }
-
-  // Check if position is inside a code block
-  const isInCodeBlock = (position: number): boolean => {
-    return codeBlocks.some((range) => position >= range.start && position < range.end);
-  };
-
-  // Replace inline formulas \( ... \) to $ ... $, skip code blocks
-  let result = content.replace(
-    new RegExp(INLINE_LATEX_REGEX.source, "g"),
-    (match, group1, offset) => {
-      if (isInCodeBlock(offset)) {
-        return match;
-      }
-      return `$${group1}$`;
-    },
-  );
-
-  // Replace block formulas \[ ... \] to $$ ... $$, skip code blocks
-  result = result.replace(new RegExp(BLOCK_LATEX_REGEX.source, "gs"), (match, group1, offset) => {
-    if (isInCodeBlock(offset)) {
-      return match;
-    }
-    return `$$${group1}$$`;
-  });
-
-  return result;
-}
+import { preProcess } from "./math-source";
 
 type MarkdownProps = {
   content: string;

@@ -1,0 +1,114 @@
+package me.rerere.ui.chemistry
+
+import androidx.compose.ui.geometry.Offset
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
+
+internal fun ChemicalMoleculeDiagram.atomSummary(): String {
+    val counts = atoms.groupingBy { it.symbol }.eachCount().toMutableMap()
+    counts["H"] = (counts["H"] ?: 0) + atoms.sumOf { it.hydrogens }
+    val labels = atoms.filter { it.symbol == "C" }.groupingBy { it.shortLabel }.eachCount()
+    return counts.filterValues { it > 0 }.entries.joinToString("  ") { "${it.key} × ${it.value}" } +
+        if (labels.isEmpty()) "" else "\n" + labels.entries.joinToString("  ") { "${it.key} × ${it.value}" }
+}
+
+// OCL removes ordinary explicit H during layout. Rebuild them from valence after
+// layout, keeping labelled isotopes and charged atoms on the original graph.
+internal fun ChemicalMoleculeDiagram.teachingView(
+    mode: String,
+    expanded: Set<Int>,
+    numbered: Boolean,
+    highlight: Set<Int>,
+    rotation: Int,
+): ChemicalMoleculeDiagram {
+    if (mode == "original" || repeatBounds != null) return this
+    val full = mode == "expanded" || (mode != "condensed" && atoms.count { it.symbol != "H" } <= 6)
+    val straight = atoms.size <= 6 && bonds.size == atoms.size - 1 && bonds.all {
+        abs(it.start - it.end) == 1 && it.stereo == ChemicalBondStereo.NONE
+    } && (atoms.size <= 2 || bonds.all { it.order == 1 })
+    val length = bonds.map {
+        val a = atoms[it.start]
+        val b = atoms[it.end]
+        Offset(a.x - b.x, a.y - b.y).getDistance()
+    }.sorted().let { it.getOrNull(it.size / 2) ?: 1f }.coerceAtLeast(.01f)
+    val angle = rotation * .01745329252f
+    val points = atoms.mapIndexed { index, atom ->
+        val p = if (straight) Offset(index * 88f, 0f) else Offset(atom.x, atom.y) * (88f / length)
+        Offset(p.x * cos(angle) - p.y * sin(angle), p.x * sin(angle) + p.y * cos(angle))
+    }.toMutableList()
+    val edges = bonds.toMutableList()
+    val labels = atoms.mapIndexed { i, atom ->
+        val open = full.xor(i in expanded)
+        if (open) atom.fullLabel else atom.shortLabel
+    }.toMutableList()
+    atoms.forEachIndexed { i, atom ->
+        if (!full.xor(i in expanded)) return@forEachIndexed
+        val p = points[i]
+        val occupied = bonds.mapNotNull {
+            when (i) {
+                it.start -> points[it.end] - p
+                it.end -> points[it.start] - p
+                else -> null
+            }
+        }.toMutableList()
+        // Prefer orthogonal C-H bonds on linear chains. For rings and branches
+        // maximize angular separation and distance from neighbouring labels.
+        repeat(atom.hydrogens.coerceAtMost(8)) {
+            val v = (0 until 24).map {
+                val t = it * .261799388f
+                Offset(cos(t),sin(t))
+            }.maxBy { unit ->
+                val gap = occupied.minOfOrNull {
+                    (unit - it / it.getDistance().coerceAtLeast(.01f)).getDistance()
+                } ?: 2f
+                val free = points.minOf { (p + unit * 38f - it).getDistance() }.coerceAtMost(32f)
+                val axis = if (straight && minOf(abs(unit.x), abs(unit.y)) < .001f && gap > .5f) 3f else 0f
+                gap + free / 15f + axis
+            }
+            occupied.add(v)
+            edges.add(ChemicalDiagramBond(i, points.size, 1, ChemicalBondStereo.NONE))
+            points.add(p + v * 38f)
+            labels.add("H")
+        }
+    }
+    val origin = Offset(points.minOf { it.x } - 32f, points.minOf { it.y } - 32f)
+    val coords = points.map { it - origin }
+    val ink = mutableListOf<ChemicalDrawPrimitive>()
+    fun segment(a: Offset, b: Offset, dashed: Boolean = false) {
+        ink.add(ChemicalDrawPrimitive.Line(a.x, a.y, b.x, b.y, 0, 2f, dashed))
+    }
+    edges.forEach { edge ->
+        val a = coords[edge.start]
+        val b = coords[edge.end]
+        val d = (b - a) / (b - a).getDistance().coerceAtLeast(.01f)
+        val n = Offset(-d.y, d.x)
+        fun gap(index: Int) = 11f + abs(d.x) * (labels[index].length - 1) * 5f
+        val start = a + d * gap(edge.start)
+        val end = b - d * gap(edge.end)
+        when (edge.stereo) {
+            ChemicalBondStereo.UP -> ink.add(ChemicalDrawPrimitive.Polygon(listOf(start, end + n*5f, end - n*5f), 0))
+            ChemicalBondStereo.DOWN -> for (j in 1..7) {
+                val c = start + (end - start) * (j/7f)
+                segment(c - n*(j*.65f), c + n*(j*.65f))
+            }
+            else -> repeat(edge.order) { k ->
+                val delta = n * ((k - (edge.order-1)/2f) * 5f)
+                segment(start + delta, end + delta, edge.stereo == ChemicalBondStereo.UNKNOWN)
+            }
+        }
+    }
+    val displayAtoms = coords.mapIndexed { i, p ->
+        val atom = atoms.getOrNull(i) ?: ChemicalDiagramAtom(0f,0f,"H",symbol = "H")
+        val id = atom.mapId.takeIf { it > 0 } ?: (i + 1)
+        val active = i < atoms.size && (id in highlight || i in expanded)
+        val accent = 0xFF2084CD.toInt()
+        ink.add(ChemicalDrawPrimitive.Text(p.x, p.y, labels[i], if (active) accent else 0, 19f))
+        if (numbered && i < atoms.size && atom.symbol != "H") {
+            ink.add(ChemicalDrawPrimitive.Text(p.x + 11f, p.y - 14f, id.toString(), accent, 12f))
+        }
+        atom.copy(x = p.x, y = p.y, label = labels[i])
+    }
+    return copy(atoms = displayAtoms, bonds = edges, primitives = ink,
+        width = coords.maxOf { it.x } + 32f, height = coords.maxOf { it.y } + 32f)
+}

@@ -1,6 +1,12 @@
 package me.rerere.ui.chemistry
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.material3.FilterChip
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -91,12 +97,44 @@ fun ChemicalStructureBlock(
         }
 
         ChemicalDiagramResult.Invalid -> fallback()
-        is ChemicalDiagramResult.Ready -> ChemicalStructureCard(
-            spec = spec,
-            reactants = result.reactants,
-            products = result.products,
-            modifier = modifier,
-        )
+        is ChemicalDiagramResult.Ready -> {
+            var mode by remember(spec) { mutableStateOf(spec.display) }
+            var expanded by remember(spec) { mutableStateOf(emptySet<Int>()) }
+            var numbered by remember(spec) { mutableStateOf(spec.numbered) }
+            var stats by remember(spec) { mutableStateOf(false) }
+            val input = result.reactants + result.products
+            val diagrams = remember(input, mode, expanded, numbered, spec) {
+                input.map { it.teachingView(mode, expanded, numbered, spec.highlight, spec.rotation) }
+            }
+            Column(modifier) {
+                if (spec.type != ChemicalStructureType.POLYMER) {
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("auto" to "教学", "expanded" to "全展开", "condensed" to "逐碳", "original" to "原图").forEach { (key, title) ->
+                            FilterChip(selected = mode == key, onClick = {
+                                mode = key
+                                expanded = emptySet()
+                            }, label = { Text(title) })
+                        }
+                        FilterChip(selected = numbered, onClick = { numbered = !numbered }, label = { Text("编号") })
+                        FilterChip(selected = stats, onClick = { stats = !stats }, label = { Text("统计") })
+                    }
+                }
+                ChemicalStructureCard(
+                    spec = spec,
+                    reactants = diagrams.take(result.reactants.size),
+                    products = diagrams.drop(result.reactants.size),
+                    modifier = Modifier.fillMaxWidth(),
+                    onAtom = if (mode != "original" && spec.type == ChemicalStructureType.MOLECULE) {
+                        { index ->
+                            if (index < input.first().atoms.size) {
+                                expanded = if (index in expanded) expanded - index else expanded + index
+                            }
+                        }
+                    } else null,
+                )
+                if (stats) input.forEach { Text(it.atomSummary(), style = MaterialTheme.typography.bodySmall) }
+            }
+        }
     }
 }
 
@@ -115,6 +153,7 @@ private fun ChemicalStructureCard(
     reactants: List<ChemicalMoleculeDiagram>,
     products: List<ChemicalMoleculeDiagram>,
     modifier: Modifier,
+    onAtom: ((Int) -> Unit)?,
 ) {
     DiagramCardFrame(title = spec.name, modifier = modifier) { contentModifier, isFullScreen ->
         val isZoomed = isFullScreen && LocalDiagramIsZoomed.current
@@ -136,6 +175,7 @@ private fun ChemicalStructureCard(
                                 .weight(1f),
                             fillAvailableSpace = true,
                             repeatLabel = spec.repeatLabel,
+                            onAtom = onAtom,
                         )
                     } else {
                         val maxExtent = max(diagram.width, diagram.height)
@@ -160,6 +200,7 @@ private fun ChemicalStructureCard(
                             width = diagram.width * fitScale,
                             height = diagram.height * fitScale,
                             repeatLabel = spec.repeatLabel,
+                            onAtom = onAtom,
                         )
                     }
                 } else {
@@ -247,6 +288,7 @@ private fun MoleculeItem(
     height: Float = diagram.height,
     fillAvailableSpace: Boolean = false,
     repeatLabel: String? = null,
+    onAtom: ((Int) -> Unit)? = null,
 ) {
     Column(
         modifier = modifier,
@@ -262,7 +304,16 @@ private fun MoleculeItem(
                 .width(width.dp)
                 .height(height.dp)
         }
-        MoleculeDiagramCanvas(diagram, repeatLabel, canvasModifier)
+        val clickable = if (onAtom == null) canvasModifier else canvasModifier.pointerInput(diagram, onAtom) {
+            detectTapGestures { hit ->
+                val scale = min(size.width / diagram.width, size.height / diagram.height)
+                val x = (hit.x - size.width / 2f) / scale + diagram.width / 2f
+                val y = (hit.y - size.height / 2f) / scale + diagram.height / 2f
+                fun distance(i: Int) = hypot(x - diagram.atoms[i].x, y - diagram.atoms[i].y)
+                diagram.atoms.indices.minByOrNull(::distance)?.takeIf { distance(it) < 25f }?.let(onAtom)
+            }
+        }
+        MoleculeDiagramCanvas(diagram, repeatLabel, clickable)
         diagram.label?.let { label ->
             Text(
                 text = label,

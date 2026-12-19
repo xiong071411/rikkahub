@@ -217,7 +217,8 @@ private fun VisualDiagramCanvas(
             }
         }
 
-        spec.elements.forEach { element ->
+        val labelBounds = mutableListOf<Rect>()
+        spec.elements.sortedBy { if (it is VisualDiagramElement.Label) 1 else 0 }.forEach { element ->
             when (element) {
                 is VisualDiagramElement.Segment -> drawSegment(
                     element.from,
@@ -365,8 +366,13 @@ private fun VisualDiagramCanvas(
                     val maxX = (size.width - layout.size.width - edgeMargin).coerceAtLeast(edgeMargin)
                     val maxY = (size.height - layout.size.height - edgeMargin).coerceAtLeast(edgeMargin)
                     val clampedX = rawX.coerceIn(edgeMargin, maxX)
-                    val clampedY = (point.y - layout.size.height / 2f).coerceIn(edgeMargin, maxY)
-                    drawText(layout, topLeft = Offset(clampedX, clampedY))
+                    val y = point.y - layout.size.height / 2f
+                    val rect = sequenceOf(0, -1, 1, -2, 2).map { step ->
+                        val top = (y + step * (layout.size.height + 2f)).coerceIn(edgeMargin, maxY)
+                        Rect(clampedX, top, clampedX + layout.size.width, top + layout.size.height)
+                    }.firstOrNull { candidate -> labelBounds.none { it.overlaps(candidate) } }
+                    if (rect != null) labelBounds.add(rect)
+                    drawText(layout, topLeft = rect?.topLeft ?: Offset(clampedX, y.coerceIn(edgeMargin, maxY)))
                 }
             }
         }

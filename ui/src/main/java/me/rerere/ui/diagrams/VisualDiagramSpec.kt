@@ -9,6 +9,9 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlin.math.abs
 import kotlin.math.hypot
 
@@ -47,14 +50,17 @@ data class VisualDiagramSpec(
         fun fromJson(source: String): VisualDiagramSpec? = runCatching {
             require(source.length <= MAX_SPEC_LENGTH)
             val root = Json.parseToJsonElement(source) as? JsonObject ?: error("Expected an object")
-            require(root.number("version") == 1f)
+            require("version" !in root || root.number("version") in listOf(1f, 2f))
             val width = root.number("width") ?: error("Missing width")
             val height = root.number("height") ?: error("Missing height")
             require(width in 20f..MAX_VIEW_SIZE && height in 20f..MAX_VIEW_SIZE)
             val sourceElements = root["elements"] as? JsonArray ?: error("Missing elements")
             require(sourceElements.isNotEmpty() && sourceElements.size <= MAX_ELEMENTS)
-            val elements = sourceElements.mapNotNull { element ->
-                runCatching { parseElement(element, width, height) }.getOrNull()
+            val elements = mutableListOf<VisualDiagramElement>()
+            sourceElements.forEach { element ->
+                val group = runCatching { expandDiagram(element as JsonObject, width, height) }.getOrNull()
+                if (group != null) elements.addAll(group)
+                require(elements.size <= 512)
             }
             require(elements.isNotEmpty())
             VisualDiagramSpec(
@@ -387,3 +393,152 @@ private fun JsonElement.number(): Float? =
 
 private fun JsonObject.boolean(key: String): Boolean? =
     (this[key] as? JsonPrimitive)?.takeIf { it.content == "true" || it.content == "false" }?.content?.toBoolean()
+
+// Expand semantic shapes into the same bounded drawing primitives as V1. An invalid
+// group is discarded atomically so a half-drawn solid cannot suggest wrong geometry.
+private typealias Pt = VisualDiagramPoint
+private operator fun Pt.plus(b: Pt) = Pt(x + b.x, y + b.y)
+private operator fun Pt.minus(b: Pt) = Pt(x - b.x, y - b.y)
+private operator fun Pt.times(k: Float) = Pt(x * k, y * k)
+private fun Pt.unit(): Pt {
+    val len = hypot(x, y)
+    require(len > .001f)
+    return this * (1f / len)
+}
+
+private fun expandDiagram(o: JsonObject, w: Float, h: Float): List<VisualDiagramElement> = buildList {
+    val type = o.string("type")
+    val color = o.color("color", VisualDiagramColor.TEXT)
+    val stroke = o.number("strokeWidth") ?: 2f
+    require(stroke in .5f..8f)
+    val dashed = o.boolean("dashed") ?: false
+    fun point(key: String) = o.point(key, w, h)
+    fun positive(key: String) = requireNotNull(o.number(key)).also { require(it in .001f..1000f) }
+    fun check(p: Pt) = p.also { require(it.x in -.001f..w + .001f && it.y in -.001f..h + .001f) }
+    fun line(a: Pt, b: Pt, hidden: Boolean = dashed, arrow: Boolean = false) {
+        add(VisualDiagramElement.Segment(check(a), check(b), arrow, color, stroke, hidden))
+    }
+    fun label(at: Pt, text: String? = o.optionalLabel()) {
+        if (!text.isNullOrBlank()) add(VisualDiagramElement.Label(
+            Pt(at.x.coerceIn(0f,w), at.y.coerceIn(0f,h)), text.take(160), color, 14f,
+            VisualDiagramElement.Alignment.CENTER,
+        ))
+    }
+    fun path(points: List<Pt>, closed: Boolean = false, hidden: Boolean = dashed) {
+        add(VisualDiagramElement.Shape(points.map(::check), closed, color,
+            if (closed) o.fillColorOrNull("fill") else null, stroke, hidden))
+    }
+    fun arc(c: Pt, rx: Float, ry: Float, start: Float = 0f, end: Float = 360f, hidden: Boolean = dashed) {
+        require(abs(end - start) in .001f..360.01f)
+        path((0..48).map {
+            val a = (start + (end - start) * it / 48f) * .01745329252f
+            c + Pt(rx * cos(a), ry * sin(a))
+        }, abs(end-start) >= 359.99f, hidden)
+    }
+    when (type) {
+        "ellipse", "arc", "cone", "cylinder", "sphere", "pulley" -> {
+            val c = point("center")
+            val rx = if (type == "sphere" || type == "pulley") positive("radius") else positive("rx")
+            val ry = o.number("ry")?.also { require(it > 0f) } ?: rx / 4f
+            val r = Pt(rx, 0f)
+            when (type) {
+                "ellipse" -> arc(c, rx, ry)
+                "arc" -> arc(c, rx, ry, o.number("start") ?: 0f, o.number("end") ?: 180f)
+                "pulley" -> { arc(c, rx, rx); arc(c, rx / 6, rx / 6) }
+                else -> {
+                    arc(c, rx, ry, 0f, 180f)
+                    arc(c, rx, ry, 180f, 360f, true)
+                    if (type == "sphere") {
+                        arc(c, rx, rx)
+                    } else {
+                        val top = if (type == "cone") point("apex") else c - Pt(0f, positive("height"))
+                        val delta = if (type == "cone") Pt(0f, 0f) else r
+                        line(top - delta, c - r)
+                        line(top + delta, c + r)
+                        if (type == "cylinder") arc(top, rx, ry)
+                        line(top, c, true)
+                        label((top + c) * .5f + Pt(5f, 0f), o.string("heightLabel"))
+                    }
+                    line(c, c + r, true)
+                    label(c + Pt(rx / 2, -5f), o.string("radiusLabel"))
+                }
+            }
+            label(c)
+        }
+        "prism", "pyramid" -> {
+            val base = (o["points"] as JsonArray).map { it.point(w,h) }
+            require(base.size in 3..24)
+            path(base, true)
+            if (type == "pyramid") base.forEach { line(it, point("apex")) }
+            else {
+                val offset = o["offset"] as JsonArray
+                val d = Pt(offset[0].number()!!, offset[1].number()!!)
+                path(base.map { it + d }, true)
+                base.forEach { line(it, it + d) }
+            }
+        }
+        "axes" -> {
+            val c = point("center")
+            val step = o.number("step") ?: 10f
+            require(step >= maxOf(w,h) / 50f)
+            line(Pt(0f,c.y), Pt(w,c.y), arrow = true)
+            line(Pt(c.x,h), Pt(c.x,0f), arrow = true)
+            for (i in -50..50) {
+                val x = c.x + i * step
+                val y = c.y + i * step
+                if (x in 0f..w) line(Pt(x,c.y), Pt(x,maxOf(0f,c.y-1f)))
+                if (y in 0f..h) line(Pt(c.x,y), Pt(minOf(w,c.x+1f),y))
+            }
+        }
+        "angle", "rightAngle" -> {
+            val c = point("center")
+            val r = o.number("radius") ?: 6f
+            require(r > 0)
+            val a = (point("from") - c).unit() * r
+            val b = (point("to") - c).unit() * r
+            if (type == "rightAngle") path(listOf(c + a, c + a + b, c + b))
+            else {
+                val start = atan2(a.y, a.x) * 57.29578f
+                val end = atan2(b.y, b.x) * 57.29578f
+                arc(c, r, r, start, start + ((end - start + 540f) % 360f - 180f))
+            }
+            label(c + a + b)
+        }
+        "curve", "spring", "resistor", "mirror", "lens", "parallel", "equal", "dimension" -> {
+            val a = point("from")
+            val b = point("to")
+            val mid = (a + b) * .5f
+            val v = (b - a).unit()
+            val n = Pt(-v.y,v.x)
+            when (type) {
+                "curve" -> {
+                    val control = point("control")
+                    path((0..32).map {
+                        val t = it / 32f
+                        a * ((1-t)*(1-t)) + control * (2*t*(1-t)) + b * (t*t)
+                    })
+                }
+                "spring", "resistor" -> path((0..16).map {
+                    val p = a + (b-a) * (it / 16f)
+                    if (it == 0 || it == 16) p else p + n * (if (it % 2 == 1) -2.5f else 2.5f)
+                })
+                "parallel" -> path(listOf(mid - v*2f + n*2f, mid + v*2f, mid - v*2f - n*2f))
+                "equal" -> line(mid - n*2f, mid + n*2f)
+                "dimension", "lens" -> { line(mid, a, arrow = true); line(mid, b, arrow = true) }
+                else -> {
+                    line(a,b)
+                    for (i in 1..9) {
+                        val p = a + (b-a) * (i/10f)
+                        line(p,p + n*2f + v*2f)
+                    }
+                }
+            }
+            label(mid - n*5f)
+        }
+        else -> {
+            val element = parseElement(o,w,h)
+            add(element)
+            if (element is VisualDiagramElement.Segment) label((element.from + element.to) * .5f - Pt(0f,5f))
+        }
+    }
+}

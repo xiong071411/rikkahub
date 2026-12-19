@@ -76,13 +76,17 @@ data class ChemicalStructureSpec(
     val products: List<ChemicalMoleculeSpec>,
     val conditions: String?,
     val repeatLabel: String? = null,
+    val display: String = "auto",
+    val numbered: Boolean = false,
+    val highlight: Set<Int> = emptySet(),
+    val rotation: Int = 0,
 ) {
     companion object {
         /** Parses the bounded JSON format used by `chemical-structure` Markdown fences. */
         fun fromJson(source: String): ChemicalStructureSpec? = runCatching {
             require(source.length <= MAX_SPEC_LENGTH)
             val root = Json.parseToJsonElement(source) as? JsonObject ?: error("Expected an object")
-            require(root["version"]?.let(::integer) == 1)
+            require(root["version"]?.let(::integer) in listOf(1, 2))
             val name = root.string("name")?.trim()?.take(80)?.takeIf { it.isNotEmpty() }
             when (root.string("type")) {
                 "molecule" -> {
@@ -92,6 +96,10 @@ data class ChemicalStructureSpec(
                         type = ChemicalStructureType.MOLECULE,
                         name = name,
                         reactants = listOf(ChemicalMoleculeSpec(smiles, null)),
+                        display = root.string("display") ?: "auto",
+                        numbered = root["numbered"] == JsonPrimitive(true),
+                        highlight = (root["highlight"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.intOrNull }?.toSet().orEmpty(),
+                        rotation = (root["rotation"] as? JsonPrimitive)?.intOrNull?.rem(360) ?: 0,
                         products = emptyList(),
                         conditions = null,
                     )
@@ -138,6 +146,11 @@ data class ChemicalDiagramAtom(
     val x: Float,
     val y: Float,
     val label: String?,
+    val symbol: String = "",
+    val hydrogens: Int = 0,
+    val mapId: Int = 0,
+    val fullLabel: String = "",
+    val shortLabel: String = "",
 )
 
 @Immutable
@@ -231,6 +244,11 @@ internal fun buildChemicalMoleculeDiagram(spec: ChemicalMoleculeSpec): ChemicalM
         ChemicalDiagramAtom(
             x = molecule.getAtomX(atom).toFloat().also { require(it.isFinite()) },
             y = molecule.getAtomY(atom).toFloat().also { require(it.isFinite()) },
+            symbol = symbol,
+            hydrogens = molecule.getImplicitHydrogens(atom).coerceAtLeast(0),
+            mapId = molecule.getAtomMapNo(atom),
+            fullLabel = atomLabel(symbol, molecule.getAtomMass(atom).takeIf { it > 0 }, molecule.getAtomCharge(atom), 0, 0) ?: symbol,
+            shortLabel = atomLabel(symbol, molecule.getAtomMass(atom).takeIf { it > 0 }, molecule.getAtomCharge(atom), molecule.getImplicitHydrogens(atom), 0) ?: symbol,
             label = atomLabel(
                 symbol = symbol,
                 isotope = molecule.getAtomMass(atom).takeIf { it > 0 },

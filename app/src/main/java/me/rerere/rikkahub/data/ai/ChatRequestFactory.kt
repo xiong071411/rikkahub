@@ -23,7 +23,7 @@ import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.ai.ui.limitContext
 import me.rerere.rikkahub.R
-import me.rerere.rikkahub.data.ai.prompts.CHEMICAL_STRUCTURE_PROMPT
+import me.rerere.rikkahub.data.ai.prompts.CHEMISTRY_TEACHING_PROMPT
 import me.rerere.rikkahub.data.ai.prompts.FUNCTION_PLOT_PROMPT
 import me.rerere.rikkahub.data.ai.prompts.MESSAGE_BLOCKS_PROMPT
 import me.rerere.rikkahub.data.ai.prompts.VISUAL_DIAGRAM_PROMPT
@@ -352,7 +352,7 @@ class ChatRequestFactory(
 
                 if (turn.settings.displaySetting.enableChemicalStructureRendering) {
                     appendLine()
-                    append(CHEMICAL_STRUCTURE_PROMPT)
+                    append(CHEMISTRY_TEACHING_PROMPT)
                 }
 
                 if (assistant.enableMessageBlocks) {

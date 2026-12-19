@@ -186,11 +186,24 @@ fun MarkdownBlock(
                     block.closed &&
                     language.lowercase() in CHEMICAL_STRUCTURE_LANGUAGES
                 val isVisualDiagram = block.closed && language.lowercase() in VISUAL_DIAGRAM_LANGUAGES
-                if (isVisualDiagram) {
+                if (!block.closed && language.lowercase() in
+                    (VISUAL_DIAGRAM_LANGUAGES + FUNCTION_PLOT_LANGUAGES + CHEMICAL_STRUCTURE_LANGUAGES)
+                ) {
+                    Text("正在绘图…")
+                } else if (isVisualDiagram) {
                     val spec = remember(block.code) { VisualDiagramSpec.fromJson(block.code) }
+                    val chemistry = remember(block.code, enableChemicalStructureRendering) {
+                        if (enableChemicalStructureRendering && spec == null) ChemicalStructureSpec.fromJson(block.code) else null
+                    }
                     if (spec != null) {
                         VisualDiagramCard(spec = spec, modifier = Modifier.fillMaxWidth())
+                    } else if (chemistry != null) {
+                        ChemicalStructureBlock(spec = chemistry, modifier = Modifier.fillMaxWidth()) {
+                            Text("无法确认分子结构，请核对原始数据")
+                            HighlightCodeBlock(code = block.code, language = language, modifier = Modifier.fillMaxWidth(), completeCodeBlock = true)
+                        }
                     } else {
+                        Text("示意图无法解析，以下为原始数据")
                         HighlightCodeBlock(
                             code = block.code,
                             language = language,
