@@ -437,7 +437,6 @@ class RouteActivity : ComponentActivity() {
                 LocalASRState provides asr,
                 LocalAttachmentHydrationManager provides attachmentHydrationManager,
             ) {
-                TTSController()
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -773,6 +772,7 @@ class RouteActivity : ComponentActivity() {
                             }
                         }
                     )
+                    TTSController(modifier = Modifier.matchParentSize())
                     if (BuildConfig.DEBUG) {
                         Text(
                             text = "[开发模式]",
