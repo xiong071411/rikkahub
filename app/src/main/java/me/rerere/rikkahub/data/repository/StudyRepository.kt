@@ -20,6 +20,10 @@ import me.rerere.rikkahub.data.db.entity.StudyBlockEntity
 import me.rerere.rikkahub.data.db.entity.StudyNodeEntity
 import me.rerere.rikkahub.data.db.entity.StudyPackEntity
 import me.rerere.rikkahub.data.db.entity.StudyQaLinkEntity
+import me.rerere.rikkahub.data.model.STUDY_CONTEXT_COMPACT_MAX_CHARS
+import me.rerere.rikkahub.data.model.STUDY_CONTEXT_HARD_MAX_CHARS
+import me.rerere.rikkahub.data.model.STUDY_CONTEXT_SINGLE_MAX_CHARS
+import me.rerere.rikkahub.data.model.STUDY_CONTEXT_TOTAL_BUDGET_CHARS
 import me.rerere.rikkahub.data.model.StudyAskDraft
 import me.rerere.rikkahub.data.model.StudyBlockAssetDto
 import me.rerere.rikkahub.data.model.StudyBlockDto
@@ -32,6 +36,7 @@ import me.rerere.rikkahub.data.model.StudyQaLinkDto
 import me.rerere.rikkahub.data.model.StudyQaLinksResponseDto
 import me.rerere.rikkahub.data.model.StudySearchResponseDto
 import me.rerere.rikkahub.data.model.StudySearchResultDto
+import me.rerere.rikkahub.data.model.formatCompactStudyPromptContext
 import me.rerere.rikkahub.data.model.formatStudyPromptContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -67,6 +72,9 @@ class StudyRepository(
     private val assetMutexes = ConcurrentHashMap<String, Mutex>()
     /** 按资料包串行化整包拉取，防止切换资料包或并发刷新时重复下载与慢响应覆盖新数据 */
     private val packSyncMutexes = ConcurrentHashMap<String, Mutex>()
+    /** 记录最近云端搜索返回的 blockId/nodeId 所属 packId，模型漏传 pack_id 时兜底按需拉取 */
+    private val recentBlockPackIds = ConcurrentHashMap<String, String>()
+    private val recentNodePackIds = ConcurrentHashMap<String, String>()
     /** 串行化离线答疑待补推队列与待删会话队列，避免并发重复推送或文件竞争 */
     private val qaFlushMutex = Mutex()
     private val pendingDeleteFile by lazy { File(context.filesDir, "study_pending_qa_deletes.json") }
@@ -547,14 +555,20 @@ class StudyRepository(
 
     /**
      * 为即将发给上游模型的用户消息组装隐式资料上下文（不修改持久化的用户消息）。
-     * 优先按 messageId 精确匹配；若原提问经过编辑生成了新分支消息 ID，则通过 nodeMsgId 无损回退匹配。
+     * - 优先按 messageId 精确匹配；若原提问经过编辑生成了新分支消息 ID，则通过 nodeMsgId 无损回退匹配。
+     * - 严格按 [orderedMessageIds] 从旧到新处理：同一资料块仅在首次出现时注入完整正文，
+     *   后续重复引用仅携带选中片段与定位信息；超出总预算的新引用也降级为精简形式，
+     *   确保新消息追加时不改写历史前缀，稳定命中提示词缓存。
      */
     suspend fun buildPromptContextForMessages(
         conversationId: String,
-        messageIds: Set<String>,
+        orderedMessageIds: List<String>,
         messageIdToNodeId: Map<String, String> = emptyMap(),
+        singleMaxChars: Int = STUDY_CONTEXT_SINGLE_MAX_CHARS,
+        totalBudgetChars: Int = STUDY_CONTEXT_TOTAL_BUDGET_CHARS,
+        hardMaxChars: Int = STUDY_CONTEXT_HARD_MAX_CHARS,
     ): Map<String, String> = withContext(Dispatchers.IO) {
-        if (messageIds.isEmpty()) return@withContext emptyMap()
+        if (orderedMessageIds.isEmpty()) return@withContext emptyMap()
         val links = studyDao.getQaLinksByConversation(conversationId)
         if (links.isEmpty()) return@withContext emptyMap()
         val byMsgId = links.associateBy { it.messageId }
@@ -562,21 +576,77 @@ class StudyRepository(
             .filter { it.nodeMsgId.isNotBlank() }
             .groupBy { it.nodeMsgId }
             .mapValues { (_, list) -> list.maxBy { it.createdAt } }
+        val blockCache = HashMap<String, StudyBlockEntity?>()
+        val nodeCache = HashMap<String, StudyNodeEntity?>()
+        val seenTargets = HashSet<String>()
+        var usedChars = 0
         buildMap {
-            messageIds.forEach { msgId ->
+            orderedMessageIds.forEach { msgId ->
+                if (usedChars >= hardMaxChars) return@forEach
                 val link = byMsgId[msgId]
                     ?: messageIdToNodeId[msgId]?.let { byNodeId[it] }
                     ?: return@forEach
-                val block = if (link.blockId.isNotBlank()) studyDao.getBlockById(link.blockId) else null
-                val node = studyDao.getNodeById(link.nodeId)
+                val block = if (link.blockId.isNotBlank()) {
+                    blockCache.getOrPut(link.blockId) { studyDao.getBlockById(link.blockId) }
+                } else {
+                    null
+                }
+                val node = if (link.nodeId.isNotBlank()) {
+                    nodeCache.getOrPut(link.nodeId) { studyDao.getNodeById(link.nodeId) }
+                } else {
+                    null
+                }
                 val content = block?.contentMd?.ifBlank { block.plainText } ?: node?.summary.orEmpty()
-                val ctx = formatStudyPromptContext(
-                    titlePath = link.titlePath.ifBlank { node?.title.orEmpty() },
-                    quoteText = link.quoteText,
-                    blockTitle = block?.title.orEmpty(),
-                    blockContent = content,
-                )
-                put(msgId, ctx)
+                val titlePath = link.titlePath.ifBlank { node?.title.orEmpty() }
+                val blockTitle = block?.title.orEmpty()
+                val targetKey = when {
+                    link.blockId.isNotBlank() -> "block:${link.blockId}"
+                    link.nodeId.isNotBlank() -> "node:${link.nodeId}"
+                    else -> "pack:${link.packId}"
+                }
+                val remainingHard = hardMaxChars - usedChars
+                val ctx = when {
+                    targetKey in seenTargets -> {
+                        formatCompactStudyPromptContext(
+                            titlePath = titlePath,
+                            quoteText = link.quoteText,
+                            blockTitle = blockTitle,
+                            blockId = link.blockId,
+                            nodeId = link.nodeId,
+                            note = "同一资料块完整正文已见前文，此处仅保留本次选中片段与位置。",
+                            maxChars = minOf(STUDY_CONTEXT_COMPACT_MAX_CHARS, remainingHard),
+                        )
+                    }
+
+                    totalBudgetChars - usedChars >= 600 -> {
+                        val fullMax = minOf(singleMaxChars, totalBudgetChars - usedChars, remainingHard)
+                        seenTargets.add(targetKey)
+                        formatStudyPromptContext(
+                            titlePath = titlePath,
+                            quoteText = link.quoteText,
+                            blockTitle = blockTitle,
+                            blockContent = content,
+                            maxChars = fullMax,
+                        )
+                    }
+
+                    else -> {
+                        formatCompactStudyPromptContext(
+                            titlePath = titlePath,
+                            quoteText = link.quoteText,
+                            blockTitle = blockTitle,
+                            blockId = link.blockId,
+                            nodeId = link.nodeId,
+                            note = "已达单次请求资料总预算，如需完整原文可调用 study_read_block 读取。",
+                            fallbackPreview = if (link.quoteText.isBlank()) content.take(320) else "",
+                            maxChars = minOf(STUDY_CONTEXT_COMPACT_MAX_CHARS, remainingHard),
+                        )
+                    }
+                }
+                if (ctx.isNotBlank()) {
+                    put(msgId, ctx)
+                    usedChars += ctx.length
+                }
             }
         }
     }
@@ -623,7 +693,10 @@ class StudyRepository(
                     }
                 }
             }.getOrNull()
-            if (remote != null) return@withContext remote
+            if (remote != null) {
+                recordRecentSearchPackIds(remote)
+                return@withContext remote
+            }
         }
         val blocks = studyDao.searchBlocksLocal(
             query = kw,
@@ -714,20 +787,66 @@ class StudyRepository(
             subject = subject,
         ).take(limit.coerceAtLeast(1))
 
+    private fun recordRecentSearchPackIds(results: List<StudySearchResultDto>) {
+        if (recentBlockPackIds.size > 512) recentBlockPackIds.clear()
+        if (recentNodePackIds.size > 512) recentNodePackIds.clear()
+        results.forEach { item ->
+            if (item.packId.isNotBlank()) {
+                if (item.blockId.isNotBlank()) recentBlockPackIds[item.blockId] = item.packId
+                if (item.nodeId.isNotBlank()) recentNodePackIds[item.nodeId] = item.packId
+            }
+        }
+    }
+
+    /**
+     * 按需将目标资料包同步到本地 Room：
+     * - 本地已有且不属于当前助手时立即拒绝，严禁越权同步；
+     * - 本地缺失、未完整缓存、修订号落后，或命中缺失触发 forceOnMiss 时拉取 bundle；
+     * - 同步完成后再次校验助手隔离边界。
+     */
+    private suspend fun ensurePackSyncedForTool(
+        packId: String?,
+        assistantId: String,
+        forceOnMiss: Boolean = false,
+    ): StudyPackEntity? {
+        val targetPackId = packId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        var local = studyDao.getPackById(targetPackId)
+        if (local != null && !local.isAccessibleBy(assistantId)) return null
+        val shouldSync = isSyncConfigured() && (
+            local == null ||
+                local.cachedRevision <= 0L ||
+                local.cachedRevision < local.revision ||
+                forceOnMiss
+            )
+        if (shouldSync) {
+            syncPackBundle(targetPackId, force = forceOnMiss && local != null)
+            local = studyDao.getPackById(targetPackId)
+        }
+        return local?.takeIf { it.isAccessibleBy(assistantId) }
+    }
+
     override suspend fun readBlockForTool(
         blockId: String,
         assistantId: String,
+        packId: String?,
     ): StudyBlockToolSnapshot? = withContext(Dispatchers.IO) {
-        val block = studyDao.getBlockById(blockId) ?: return@withContext null
-        val pack = studyDao.getPackById(block.packId) ?: return@withContext null
+        var block = studyDao.getBlockById(blockId)
+        if (block == null) {
+            val candidatePackId = packId?.trim()?.takeIf { it.isNotEmpty() } ?: recentBlockPackIds[blockId]
+            if (ensurePackSyncedForTool(candidatePackId, assistantId, forceOnMiss = true) != null) {
+                block = studyDao.getBlockById(blockId)
+            }
+        }
+        val resolvedBlock = block ?: return@withContext null
+        val pack = studyDao.getPackById(resolvedBlock.packId) ?: return@withContext null
         if (!pack.isAccessibleBy(assistantId)) return@withContext null
-        val node = studyDao.getNodeById(block.nodeId)
-        val assets = studyDao.getAssetsByBlock(block.id)
+        val node = studyDao.getNodeById(resolvedBlock.nodeId)
+        val assets = studyDao.getAssetsByBlock(resolvedBlock.id)
         StudyBlockToolSnapshot(
             pack = pack,
             node = node,
             titlePath = buildNodeTitlePath(pack, node),
-            block = block,
+            block = resolvedBlock,
             assets = assets,
         )
     }
@@ -735,16 +854,24 @@ class StudyRepository(
     override suspend fun readNodeForTool(
         nodeId: String,
         assistantId: String,
+        packId: String?,
     ): StudyNodeToolSnapshot? = withContext(Dispatchers.IO) {
-        val node = studyDao.getNodeById(nodeId) ?: return@withContext null
-        val pack = studyDao.getPackById(node.packId) ?: return@withContext null
+        var node = studyDao.getNodeById(nodeId)
+        if (node == null) {
+            val candidatePackId = packId?.trim()?.takeIf { it.isNotEmpty() } ?: recentNodePackIds[nodeId]
+            if (ensurePackSyncedForTool(candidatePackId, assistantId, forceOnMiss = true) != null) {
+                node = studyDao.getNodeById(nodeId)
+            }
+        }
+        val resolvedNode = node ?: return@withContext null
+        val pack = studyDao.getPackById(resolvedNode.packId) ?: return@withContext null
         if (!pack.isAccessibleBy(assistantId)) return@withContext null
         StudyNodeToolSnapshot(
             pack = pack,
-            node = node,
-            titlePath = buildNodeTitlePath(pack, node),
-            blocks = studyDao.getBlocksByNode(node.id),
-            assets = studyDao.getAssetsByNode(node.id),
+            node = resolvedNode,
+            titlePath = buildNodeTitlePath(pack, resolvedNode),
+            blocks = studyDao.getBlocksByNode(resolvedNode.id),
+            assets = studyDao.getAssetsByNode(resolvedNode.id),
         )
     }
 
@@ -758,23 +885,37 @@ class StudyRepository(
         val safeLimit = limit.coerceIn(1, 25)
         when {
             !blockId.isNullOrBlank() -> {
-                val block = studyDao.getBlockById(blockId) ?: return@withContext emptyList()
-                val pack = studyDao.getPackById(block.packId) ?: return@withContext emptyList()
+                var block = studyDao.getBlockById(blockId)
+                if (block == null) {
+                    val candidate = packId?.trim()?.takeIf { it.isNotEmpty() } ?: recentBlockPackIds[blockId]
+                    if (ensurePackSyncedForTool(candidate, assistantId, forceOnMiss = true) != null) {
+                        block = studyDao.getBlockById(blockId)
+                    }
+                }
+                val resolvedBlock = block ?: return@withContext emptyList()
+                val pack = studyDao.getPackById(resolvedBlock.packId) ?: return@withContext emptyList()
                 if (!pack.isAccessibleBy(assistantId)) return@withContext emptyList()
                 studyDao.getQaLinksByBlock(blockId, safeLimit)
             }
 
             !nodeId.isNullOrBlank() -> {
-                val node = studyDao.getNodeById(nodeId) ?: return@withContext emptyList()
-                val pack = studyDao.getPackById(node.packId) ?: return@withContext emptyList()
+                var node = studyDao.getNodeById(nodeId)
+                if (node == null) {
+                    val candidate = packId?.trim()?.takeIf { it.isNotEmpty() } ?: recentNodePackIds[nodeId]
+                    if (ensurePackSyncedForTool(candidate, assistantId, forceOnMiss = true) != null) {
+                        node = studyDao.getNodeById(nodeId)
+                    }
+                }
+                val resolvedNode = node ?: return@withContext emptyList()
+                val pack = studyDao.getPackById(resolvedNode.packId) ?: return@withContext emptyList()
                 if (!pack.isAccessibleBy(assistantId)) return@withContext emptyList()
                 studyDao.getQaLinksByNode(nodeId, safeLimit)
             }
 
             !packId.isNullOrBlank() -> {
-                val pack = studyDao.getPackById(packId) ?: return@withContext emptyList()
-                if (!pack.isAccessibleBy(assistantId)) return@withContext emptyList()
-                studyDao.getQaLinksByPack(packId, safeLimit)
+                val pack = ensurePackSyncedForTool(packId, assistantId, forceOnMiss = false)
+                    ?: return@withContext emptyList()
+                studyDao.getQaLinksByPack(pack.id, safeLimit)
             }
 
             else -> studyDao.getRecentQaLinksForAssistant(assistantId, safeLimit)
@@ -791,30 +932,50 @@ class StudyRepository(
     ): List<StudyBlockAssetEntity> = withContext(Dispatchers.IO) {
         val raw = when {
             !assetId.isNullOrBlank() -> {
-                val asset = studyDao.getAssetByAssetId(assetId) ?: return@withContext emptyList()
-                val pack = studyDao.getPackById(asset.packId) ?: return@withContext emptyList()
+                var asset = studyDao.getAssetByAssetId(assetId)
+                if (asset == null && !packId.isNullOrBlank()) {
+                    if (ensurePackSyncedForTool(packId, assistantId, forceOnMiss = true) != null) {
+                        asset = studyDao.getAssetByAssetId(assetId)
+                    }
+                }
+                val resolvedAsset = asset ?: return@withContext emptyList()
+                val pack = studyDao.getPackById(resolvedAsset.packId) ?: return@withContext emptyList()
                 if (!pack.isAccessibleBy(assistantId)) return@withContext emptyList()
-                listOf(asset)
+                listOf(resolvedAsset)
             }
 
             !blockId.isNullOrBlank() -> {
-                val block = studyDao.getBlockById(blockId) ?: return@withContext emptyList()
-                val pack = studyDao.getPackById(block.packId) ?: return@withContext emptyList()
+                var block = studyDao.getBlockById(blockId)
+                if (block == null) {
+                    val candidate = packId?.trim()?.takeIf { it.isNotEmpty() } ?: recentBlockPackIds[blockId]
+                    if (ensurePackSyncedForTool(candidate, assistantId, forceOnMiss = true) != null) {
+                        block = studyDao.getBlockById(blockId)
+                    }
+                }
+                val resolvedBlock = block ?: return@withContext emptyList()
+                val pack = studyDao.getPackById(resolvedBlock.packId) ?: return@withContext emptyList()
                 if (!pack.isAccessibleBy(assistantId)) return@withContext emptyList()
                 studyDao.getAssetsByBlock(blockId)
             }
 
             !nodeId.isNullOrBlank() -> {
-                val node = studyDao.getNodeById(nodeId) ?: return@withContext emptyList()
-                val pack = studyDao.getPackById(node.packId) ?: return@withContext emptyList()
+                var node = studyDao.getNodeById(nodeId)
+                if (node == null) {
+                    val candidate = packId?.trim()?.takeIf { it.isNotEmpty() } ?: recentNodePackIds[nodeId]
+                    if (ensurePackSyncedForTool(candidate, assistantId, forceOnMiss = true) != null) {
+                        node = studyDao.getNodeById(nodeId)
+                    }
+                }
+                val resolvedNode = node ?: return@withContext emptyList()
+                val pack = studyDao.getPackById(resolvedNode.packId) ?: return@withContext emptyList()
                 if (!pack.isAccessibleBy(assistantId)) return@withContext emptyList()
                 studyDao.getAssetsByNode(nodeId)
             }
 
             !packId.isNullOrBlank() -> {
-                val pack = studyDao.getPackById(packId) ?: return@withContext emptyList()
-                if (!pack.isAccessibleBy(assistantId)) return@withContext emptyList()
-                studyDao.getAssetsByPack(packId)
+                val pack = ensurePackSyncedForTool(packId, assistantId, forceOnMiss = false)
+                    ?: return@withContext emptyList()
+                studyDao.getAssetsByPack(pack.id)
             }
 
             else -> emptyList()

@@ -1,12 +1,22 @@
 package me.rerere.ui.diagrams
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -29,6 +39,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import me.rerere.hugeicons.HugeIcons
+import me.rerere.hugeicons.stroke.Alert02
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -50,12 +62,65 @@ fun VisualDiagramCard(
             MaterialTheme.colorScheme.surfaceContainerLow
         }
         if (isFullScreen) {
-            VisualDiagramCanvas(spec, canvasSurface, contentModifier)
-        } else {
-            BoxWithConstraints(contentModifier) {
-                val diagramHeight = (maxWidth * (spec.height / spec.width)).coerceIn(160.dp, 360.dp)
-                VisualDiagramCanvas(spec, canvasSurface, Modifier.fillMaxWidth().height(diagramHeight))
+            if (spec.skippedElementCount > 0) {
+                Column(
+                    modifier = contentModifier,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    VisualDiagramCanvas(spec, canvasSurface, Modifier.fillMaxWidth().weight(1f))
+                    VisualDiagramPartialWarning(
+                        skippedCount = spec.skippedElementCount,
+                        modifier = Modifier.padding(horizontal = 8.dp),
+                    )
+                }
+            } else {
+                VisualDiagramCanvas(spec, canvasSurface, contentModifier)
             }
+        } else {
+            Column(
+                modifier = contentModifier,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val diagramHeight = (maxWidth * (spec.height / spec.width)).coerceIn(160.dp, 360.dp)
+                    VisualDiagramCanvas(spec, canvasSurface, Modifier.fillMaxWidth().height(diagramHeight))
+                }
+                if (spec.skippedElementCount > 0) {
+                    VisualDiagramPartialWarning(skippedCount = spec.skippedElementCount)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VisualDiagramPartialWarning(
+    skippedCount: Int,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                imageVector = HugeIcons.Alert02,
+                contentDescription = null,
+                modifier = Modifier.size(14.dp),
+                tint = MaterialTheme.colorScheme.onErrorContainer,
+            )
+            Text(
+                text = "有 $skippedCount 个图形元素未能正确绘制，请结合文字核对",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+            )
         }
     }
 }

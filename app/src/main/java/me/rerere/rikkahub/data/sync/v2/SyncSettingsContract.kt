@@ -46,6 +46,7 @@ object SyncSettingsContract {
         "fontSizeRatio",
         "messageBlockTitleFontSizeRatio",
         "compactConversationMap",
+        "autoHideStudyTopBar",
     )
     val localOnlyFields = mapOf(
         "init" to "内存加载状态，不持久化",

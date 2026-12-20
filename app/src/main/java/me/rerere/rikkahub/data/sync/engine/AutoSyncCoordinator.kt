@@ -413,6 +413,7 @@ class AutoSyncCoordinator internal constructor(
             fontSizeRatio = 1.0f,
             messageBlockTitleFontSizeRatio = 1.0f,
             compactConversationMap = false,
+            autoHideStudyTopBar = false,
         ),
     )
 

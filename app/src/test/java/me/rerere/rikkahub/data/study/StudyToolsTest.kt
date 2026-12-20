@@ -2,9 +2,15 @@ package me.rerere.rikkahub.data.study
 
 import android.app.Application
 import android.content.Context
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.buildJsonObject
@@ -19,6 +25,8 @@ import me.rerere.rikkahub.data.ai.tools.StudyNodeToolSnapshot
 import me.rerere.rikkahub.data.ai.tools.StudyToolDataSource
 import me.rerere.rikkahub.data.ai.tools.StudyToolNames
 import me.rerere.rikkahub.data.ai.tools.createStudyTools
+import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.data.datastore.SyncServerConfig
 import me.rerere.rikkahub.data.db.AppDatabase
 import me.rerere.rikkahub.data.db.dao.StudyDAO
 import me.rerere.rikkahub.data.db.entity.ConversationEntity
@@ -27,7 +35,18 @@ import me.rerere.rikkahub.data.db.entity.StudyBlockEntity
 import me.rerere.rikkahub.data.db.entity.StudyNodeEntity
 import me.rerere.rikkahub.data.db.entity.StudyPackEntity
 import me.rerere.rikkahub.data.db.entity.StudyQaLinkEntity
+import me.rerere.rikkahub.data.model.StudyBlockDto
+import me.rerere.rikkahub.data.model.StudyNodeDto
+import me.rerere.rikkahub.data.model.StudyPackBundleDto
+import me.rerere.rikkahub.data.model.StudyPackDto
+import me.rerere.rikkahub.data.model.StudySearchResponseDto
 import me.rerere.rikkahub.data.model.StudySearchResultDto
+import me.rerere.rikkahub.data.repository.StudyRepository
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -148,7 +167,7 @@ class StudyToolsTest {
                 }
             }
 
-            override suspend fun readBlockForTool(blockId: String, assistantId: String): StudyBlockToolSnapshot? {
+            override suspend fun readBlockForTool(blockId: String, assistantId: String, packId: String?): StudyBlockToolSnapshot? {
                 val blk = dao.getBlockById(blockId) ?: return null
                 val p = dao.getPackById(blk.packId) ?: return null
                 if (!accessible(p, assistantId)) return null
@@ -156,7 +175,7 @@ class StudyToolsTest {
                 return StudyBlockToolSnapshot(p, n, "${p.title} · ${n?.title.orEmpty()}", blk, dao.getAssetsByBlock(blockId))
             }
 
-            override suspend fun readNodeForTool(nodeId: String, assistantId: String): StudyNodeToolSnapshot? {
+            override suspend fun readNodeForTool(nodeId: String, assistantId: String, packId: String?): StudyNodeToolSnapshot? {
                 val n = dao.getNodeById(nodeId) ?: return null
                 val p = dao.getPackById(n.packId) ?: return null
                 if (!accessible(p, assistantId)) return null
@@ -273,6 +292,205 @@ class StudyToolsTest {
         assertTrue(images.all { it.url.startsWith("file://") })
         val metaJson = Json.parseToJsonElement((withImages.first() as UIMessagePart.Text).text).jsonObject
         assertEquals(2, metaJson.getValue("attachedCount").jsonPrimitive.int)
+    }
+
+    @Test
+    fun `remote search hit triggers on demand bundle sync for read block with and without pack id`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        dao = db.studyDao()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val dsFile = temporary.newFile("study_sync_settings.preferences_pb")
+            val dataStore = PreferenceDataStoreFactory.create(scope = scope) { dsFile }
+            val settingsStore = SettingsStore(dataStore, scope)
+            settingsStore.update {
+                it.copy(
+                    syncServerConfig = SyncServerConfig(
+                        serverUrl = "http://sync.test.local:8765",
+                        authToken = "test-token",
+                    ),
+                )
+            }
+            val codec = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+            val jsonMedia = "application/json; charset=utf-8".toMediaType()
+            var bundleRequests = 0
+            val remotePackId = "p-remote-2"
+            val remoteOtherPackId = "p-remote-other"
+            val client = OkHttpClient.Builder()
+                .addInterceptor { chain ->
+                    val req = chain.request()
+                    val path = req.url.encodedPath
+                    val body = when {
+                        path == "/api/sync/v2/study/search" -> codec.encodeToString(
+                            StudySearchResponseDto(
+                                results = listOf(
+                                    StudySearchResultDto(
+                                        packId = remotePackId,
+                                        packTitle = "第2周复习",
+                                        nodeId = "n-remote-1",
+                                        nodeTitle = "远程电磁题",
+                                        blockId = "b-remote-1",
+                                        subject = "物理",
+                                        title = "远程推导",
+                                        snippet = "安培力平衡方程",
+                                    ),
+                                ),
+                            ),
+                        )
+
+                        path == "/api/sync/v2/study/packs/$remotePackId/bundle" -> {
+                            bundleRequests++
+                            codec.encodeToString(
+                                StudyPackBundleDto(
+                                    pack = StudyPackDto(id = remotePackId, assistantId = "ast-a", title = "第2周复习", revision = 2L, nodeCount = 1),
+                                    nodes = listOf(StudyNodeDto(id = "n-remote-1", packId = remotePackId, subject = "物理", title = "远程电磁题")),
+                                    blocks = listOf(
+                                        StudyBlockDto(
+                                            id = "b-remote-1",
+                                            packId = remotePackId,
+                                            nodeId = "n-remote-1",
+                                            title = "远程推导",
+                                            contentMd = "F = BIL 平衡推导正文",
+                                            plainText = "F = BIL 平衡推导正文",
+                                        ),
+                                    ),
+                                ),
+                            )
+                        }
+
+                        path == "/api/sync/v2/study/packs/$remoteOtherPackId/bundle" -> {
+                            bundleRequests++
+                            codec.encodeToString(
+                                StudyPackBundleDto(
+                                    pack = StudyPackDto(id = remoteOtherPackId, assistantId = "ast-b", title = "他助手私密包", revision = 1L, nodeCount = 1),
+                                    nodes = listOf(StudyNodeDto(id = "n-other-1", packId = remoteOtherPackId, subject = "物理", title = "私密题")),
+                                    blocks = listOf(
+                                        StudyBlockDto(
+                                            id = "b-other-1",
+                                            packId = remoteOtherPackId,
+                                            nodeId = "n-other-1",
+                                            title = "私密推导",
+                                            contentMd = "不应被 ast-a 读取",
+                                            plainText = "不应被 ast-a 读取",
+                                        ),
+                                    ),
+                                ),
+                            )
+                        }
+
+                        else -> """{"links":[]}"""
+                    }
+                    Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(body.toResponseBody(jsonMedia))
+                        .build()
+                }
+                .build()
+            val repo = StudyRepository(context, dao, settingsStore, client, codec, db.conversationDao())
+            val tools = createStudyTools(repo, "ast-a").associateBy { it.name }
+
+            // 1. 先跨期搜索未缓存资料包，再不传 pack_id（走内存映射兜底）调用 read_block
+            tools.getValue(StudyToolNames.SEARCH).execute(buildJsonObject { put("query", "安培力") })
+            val fallbackRead = (tools.getValue(StudyToolNames.READ_BLOCK).execute(buildJsonObject {
+                put("block_id", "b-remote-1")
+            }).single() as UIMessagePart.Text).text
+            val fallbackObj = Json.parseToJsonElement(fallbackRead).jsonObject
+            assertEquals("F = BIL 平衡推导正文", fallbackObj.getValue("contentMd").jsonPrimitive.content)
+            assertEquals(1, bundleRequests)
+
+            // 2. 清空本地块后显式传 pack_id 也能按需强制补拉（覆盖本地 cachedRevision >= revision 的旧缓存）
+            dao.deleteBlocksByPack(remotePackId)
+            val explicitRead = (tools.getValue(StudyToolNames.READ_BLOCK).execute(buildJsonObject {
+                put("block_id", "b-remote-1")
+                put("pack_id", remotePackId)
+            }).single() as UIMessagePart.Text).text
+            val explicitObj = Json.parseToJsonElement(explicitRead).jsonObject
+            assertEquals("F = BIL 平衡推导正文", explicitObj.getValue("contentMd").jsonPrimitive.content)
+            assertEquals(2, bundleRequests)
+
+            // 3. 跨助手隔离依然生效：ast-a 即使指定他助手 pack_id 也读不到正文
+            val deniedRead = (tools.getValue(StudyToolNames.READ_BLOCK).execute(buildJsonObject {
+                put("block_id", "b-other-1")
+                put("pack_id", remoteOtherPackId)
+            }).single() as UIMessagePart.Text).text
+            assertTrue(deniedRead.contains("error"))
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `prompt context deduplicates repeated block refs chronologically and enforces total budget`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        dao = db.studyDao()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val dsFile = temporary.newFile("study_ctx_settings.preferences_pb")
+            val dataStore = PreferenceDataStoreFactory.create(scope = scope) { dsFile }
+            val settingsStore = SettingsStore(dataStore, scope)
+            val codec = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+            val repo = StudyRepository(context, dao, settingsStore, OkHttpClient(), codec, db.conversationDao())
+
+            val longBody1 = "磁场洛伦兹力推导步骤".repeat(120)
+            val longBody2 = "电磁感应楞次定律说明".repeat(120)
+            val longBody3 = "动量守恒碰撞模型分析".repeat(120)
+            dao.upsertPacks(listOf(pack("p-ctx", "ast-a", "复习包")))
+            dao.insertNodes(listOf(node("n-ctx", "p-ctx", "", "物理", "综合题", 0)))
+            dao.insertBlocks(
+                listOf(
+                    block("b-1", "p-ctx", "n-ctx", longBody1),
+                    block("b-2", "p-ctx", "n-ctx", longBody2),
+                    block("b-3", "p-ctx", "n-ctx", longBody3),
+                ),
+            )
+            dao.upsertQaLinks(
+                listOf(
+                    qaLink("qa-1", "p-ctx", "n-ctx", "b-1", "conv-ctx", "第一问").copy(messageId = "m1", quoteText = "片段1", createdAt = 10L),
+                    qaLink("qa-2", "p-ctx", "n-ctx", "b-1", "conv-ctx", "第二问").copy(messageId = "m2", quoteText = "片段2", createdAt = 20L),
+                    qaLink("qa-3", "p-ctx", "n-ctx", "b-1", "conv-ctx", "第三问").copy(messageId = "m3", quoteText = "片段3", createdAt = 30L),
+                    qaLink("qa-4", "p-ctx", "n-ctx", "b-2", "conv-ctx", "第四问").copy(messageId = "m4", quoteText = "片段4", createdAt = 40L),
+                    qaLink("qa-5", "p-ctx", "n-ctx", "b-3", "conv-ctx", "第五问").copy(messageId = "m5", quoteText = "片段5", createdAt = 50L),
+                ),
+            )
+
+            // 前缀稳定性：追加 m3 后，m1 与 m2 的注入文本必须逐字不变
+            val prefixTwo = repo.buildPromptContextForMessages("conv-ctx", listOf("m1", "m2"))
+            val prefixThree = repo.buildPromptContextForMessages("conv-ctx", listOf("m1", "m2", "m3"))
+            assertEquals(prefixTwo.getValue("m1"), prefixThree.getValue("m1"))
+            assertEquals(prefixTwo.getValue("m2"), prefixThree.getValue("m2"))
+            assertTrue(prefixThree.getValue("m1").contains("[资料中心引用上下文]"))
+            assertTrue(prefixThree.getValue("m1").contains(longBody1.take(200)))
+            assertTrue(prefixThree.getValue("m2").contains("[资料中心引用上下文（精简）]"))
+            assertTrue(prefixThree.getValue("m2").contains("片段2"))
+            assertFalse(prefixThree.getValue("m2").contains(longBody1.take(200)))
+            assertTrue(prefixThree.getValue("m3").contains("[资料中心引用上下文（精简）]"))
+            assertTrue(prefixThree.getValue("m3").contains("片段3"))
+
+            // 总预算控制：跨多块超出 totalBudgetChars 时后续新块降级为精简且总长度受 hardMaxChars 限制
+            val budgeted = repo.buildPromptContextForMessages(
+                conversationId = "conv-ctx",
+                orderedMessageIds = listOf("m1", "m2", "m4", "m5"),
+                singleMaxChars = 1500,
+                totalBudgetChars = 1700,
+                hardMaxChars = 2300,
+            )
+            assertTrue(budgeted.getValue("m1").contains("[资料中心引用上下文]"))
+            assertTrue(budgeted.getValue("m2").contains("[资料中心引用上下文（精简）]"))
+            assertTrue(budgeted.getValue("m4").contains("[资料中心引用上下文（精简）]"))
+            assertTrue(budgeted.getValue("m5").contains("[资料中心引用上下文（精简）]"))
+            assertTrue(budgeted.values.sumOf { it.length } <= 2300)
+        } finally {
+            scope.cancel()
+        }
     }
 
     private fun pack(id: String, assistantId: String, title: String) = StudyPackEntity(

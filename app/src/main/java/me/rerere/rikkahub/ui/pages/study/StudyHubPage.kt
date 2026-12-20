@@ -28,7 +28,10 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -36,8 +39,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import me.rerere.hugeicons.HugeIcons
@@ -70,15 +75,35 @@ fun StudyHubPage(
     val searchQuery by vm.searchQuery.collectAsStateWithLifecycle()
     var searchExpanded by remember { mutableStateOf(false) }
     val expandedNodes = remember { mutableStateMapOf<String, Boolean>() }
+    val autoHideTopBar = displaySetting.autoHideStudyTopBar
+    val topAppBarState = rememberTopAppBarState()
+    val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior(
+        state = topAppBarState,
+        canScroll = { autoHideTopBar && !searchExpanded },
+    )
+
+    // 关闭自动收起或展开搜索时立即还原顶栏，避免搜索关闭按钮被隐藏
+    LaunchedEffect(autoHideTopBar, searchExpanded) {
+        if (!autoHideTopBar || searchExpanded) {
+            topAppBarState.heightOffset = 0f
+            topAppBarState.contentOffset = 0f
+        }
+    }
 
     ChatFontProvider(displaySetting = displaySetting) {
     val textScale = rememberStudyTextScale(displaySetting)
 
     Scaffold(
+        modifier = if (autoHideTopBar && !searchExpanded) {
+            Modifier.nestedScroll(scrollBehavior.nestedScrollConnection)
+        } else {
+            Modifier
+        },
         topBar = {
             TopAppBar(
                 title = { Text("资料中心", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = { BackButton() },
+                scrollBehavior = if (autoHideTopBar && !searchExpanded) scrollBehavior else null,
                 actions = {
                     IconButton(onClick = {
                         searchExpanded = !searchExpanded
@@ -248,61 +273,22 @@ fun StudyHubPage(
                 return@Column
             }
 
-            // 期次切换条
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                state.packs.forEach { pack ->
-                    FilterChip(
-                        selected = pack.id == state.selectedPackId,
-                        onClick = { vm.selectPack(pack.id) },
-                        label = {
-                            Text(
-                                text = pack.title,
-                                style = textScale.chrome(MaterialTheme.typography.labelLarge),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        },
+            if (!autoHideTopBar) {
+                StudyPackSwitcherRow(
+                    packs = state.packs,
+                    selectedPackId = state.selectedPackId,
+                    textScale = textScale,
+                    horizontalPadding = 12.dp,
+                    onSelectPack = vm::selectPack,
+                )
+                if (state.subjects.isNotEmpty()) {
+                    StudySubjectFilterRow(
+                        subjects = state.subjects,
+                        selectedSubject = state.selectedSubject,
+                        textScale = textScale,
+                        horizontalPadding = 12.dp,
+                        onSelectSubject = vm::selectSubject,
                     )
-                }
-            }
-
-            // 学科筛选条
-            if (state.subjects.isNotEmpty()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 12.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    FilterChip(
-                        selected = state.selectedSubject.isEmpty(),
-                        onClick = { vm.selectSubject("") },
-                        label = {
-                            Text(
-                                text = "全部",
-                                style = textScale.chrome(MaterialTheme.typography.labelLarge),
-                            )
-                        },
-                    )
-                    state.subjects.forEach { subj ->
-                        FilterChip(
-                            selected = state.selectedSubject == subj,
-                            onClick = { vm.selectSubject(subj) },
-                            label = {
-                                Text(
-                                    text = subj,
-                                    style = textScale.chrome(MaterialTheme.typography.labelLarge),
-                                )
-                            },
-                        )
-                    }
                 }
             }
 
@@ -333,6 +319,28 @@ fun StudyHubPage(
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                if (autoHideTopBar) {
+                    item(key = "pack_switcher") {
+                        StudyPackSwitcherRow(
+                            packs = state.packs,
+                            selectedPackId = state.selectedPackId,
+                            textScale = textScale,
+                            horizontalPadding = 0.dp,
+                            onSelectPack = vm::selectPack,
+                        )
+                    }
+                    if (state.subjects.isNotEmpty()) {
+                        item(key = "subject_filter") {
+                            StudySubjectFilterRow(
+                                subjects = state.subjects,
+                                selectedSubject = state.selectedSubject,
+                                textScale = textScale,
+                                horizontalPadding = 0.dp,
+                                onSelectSubject = vm::selectSubject,
+                            )
+                        }
+                    }
+                }
                 items(
                     items = visibleNodes,
                     key = { it.node.id },
@@ -455,6 +463,78 @@ fun StudyHubPage(
             }
         }
     }
+    }
+}
+
+@Composable
+private fun StudyPackSwitcherRow(
+    packs: List<me.rerere.rikkahub.data.db.entity.StudyPackEntity>,
+    selectedPackId: String?,
+    textScale: StudyTextScale,
+    horizontalPadding: Dp,
+    onSelectPack: (String) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = horizontalPadding, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        packs.forEach { pack ->
+            FilterChip(
+                selected = pack.id == selectedPackId,
+                onClick = { onSelectPack(pack.id) },
+                label = {
+                    Text(
+                        text = pack.title,
+                        style = textScale.chrome(MaterialTheme.typography.labelLarge),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun StudySubjectFilterRow(
+    subjects: List<String>,
+    selectedSubject: String,
+    textScale: StudyTextScale,
+    horizontalPadding: Dp,
+    onSelectSubject: (String) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = horizontalPadding, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        FilterChip(
+            selected = selectedSubject.isEmpty(),
+            onClick = { onSelectSubject("") },
+            label = {
+                Text(
+                    text = "全部",
+                    style = textScale.chrome(MaterialTheme.typography.labelLarge),
+                )
+            },
+        )
+        subjects.forEach { subj ->
+            FilterChip(
+                selected = selectedSubject == subj,
+                onClick = { onSelectSubject(subj) },
+                label = {
+                    Text(
+                        text = subj,
+                        style = textScale.chrome(MaterialTheme.typography.labelLarge),
+                    )
+                },
+            )
+        }
     }
 }
 

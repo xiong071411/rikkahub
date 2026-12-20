@@ -466,6 +466,16 @@ fun SettingPreferencesUIPage(vm: SettingVM = koinViewModel()) {
                             Text("进入消息地图时自动隐藏输入栏与展开按钮，顶部搜索栏改为上翻页键并支持长按搜索（仅本机生效，不同步到云端）")
                         },
                     )
+                    switchItem(
+                        checked = displaySetting.autoHideStudyTopBar,
+                        onCheckedChange = {
+                            updateDisplaySetting(displaySetting.copy(autoHideStudyTopBar = it))
+                        },
+                        headlineContent = { Text("资料中心顶栏上滑自动收起") },
+                        supportingContent = {
+                            Text("浏览资料目录与详情时上滑自动收起顶栏，并将期次与学科筛选栏随列表滚走，下滑即可呼出（仅本机生效，不同步到云端）")
+                        },
+                    )
                 }
             }
 

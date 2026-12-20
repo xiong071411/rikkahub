@@ -71,8 +71,8 @@ interface StudyToolDataSource {
         limit: Int,
     ): List<StudySearchResultDto>
 
-    suspend fun readBlockForTool(blockId: String, assistantId: String): StudyBlockToolSnapshot?
-    suspend fun readNodeForTool(nodeId: String, assistantId: String): StudyNodeToolSnapshot?
+    suspend fun readBlockForTool(blockId: String, assistantId: String, packId: String? = null): StudyBlockToolSnapshot?
+    suspend fun readNodeForTool(nodeId: String, assistantId: String, packId: String? = null): StudyNodeToolSnapshot?
     suspend fun getQaHistoryForTool(
         assistantId: String,
         packId: String?,
@@ -110,7 +110,7 @@ fun createStudyTools(
             <study_hub_tools>
             You have read-only tools for the student's weekly Study Hub (资料中心).
             Division of responsibility: memory files store long-term weaknesses and learning profile, while Study Hub tools retrieve concrete weekly review notes, problem walkthroughs, formulas, raw worksheet photos, and past QA links.
-            Recommended flow: use study_list_packs when the student refers to a week/period or subject vaguely; use study_search to locate specific formulas or problems; use study_read_block to read full content and asset IDs; use study_get_qa_history (optionally paired with conversation_read) to inspect past sticking points; only call study_get_source with include_images=true (max 2 images) when inspecting original photos or diagrams is necessary.
+            Recommended flow: use study_list_packs when the student refers to a week/period or subject vaguely; use study_search to locate specific formulas or problems; use study_read_block to read full content and asset IDs (pass pack_id from study_search so uncached packs can sync on demand); use study_get_qa_history (optionally paired with conversation_read) to inspect past sticking points; only call study_get_source with include_images=true (max 2 images) when inspecting original photos or diagrams is necessary.
             </study_hub_tools>
             """.trimIndent()
         },
@@ -268,6 +268,10 @@ fun createStudyTools(
                         put("type", "string")
                         put("description", "Node/question ID from study_list_packs or study_search (used when block_id is omitted)")
                     })
+                    put("pack_id", buildJsonObject {
+                        put("type", "string")
+                        put("description", "Optional pack ID from study_search or study_list_packs; enables on-demand cloud sync when not cached locally")
+                    })
                     put("offset", buildJsonObject {
                         put("type", "integer")
                         put("description", "Starting character offset for long content pagination (default: 0)")
@@ -283,6 +287,7 @@ fun createStudyTools(
             val args = input as? JsonObject ?: return@Tool studyError("Expected a JSON object.")
             val blockId = args.optString("block_id")
             val nodeId = args.optString("node_id")
+            val packId = args.optString("pack_id")
             if (blockId == null && nodeId == null) {
                 return@Tool studyError("Either 'block_id' or 'node_id' is required.")
             }
@@ -290,7 +295,7 @@ fun createStudyTools(
             val maxChars = args.optInt("max_chars", STUDY_READ_DEFAULT_CHARS, 200, STUDY_READ_MAX_CHARS)
 
             if (blockId != null) {
-                val snap = dataSource.readBlockForTool(blockId, assistantId)
+                val snap = dataSource.readBlockForTool(blockId, assistantId, packId)
                     ?: return@Tool studyError("Study block not found or not accessible: $blockId")
                 val fullText = snap.block.contentMd.ifBlank { snap.block.plainText }
                 val safeOffset = offset.coerceAtMost(fullText.length)
@@ -315,7 +320,7 @@ fun createStudyTools(
                     },
                 )
             } else {
-                val snap = dataSource.readNodeForTool(nodeId!!, assistantId)
+                val snap = dataSource.readNodeForTool(nodeId!!, assistantId, packId)
                     ?: return@Tool studyError("Study node not found or not accessible: $nodeId")
                 val combined = buildString {
                     snap.blocks.forEachIndexed { idx, blk ->

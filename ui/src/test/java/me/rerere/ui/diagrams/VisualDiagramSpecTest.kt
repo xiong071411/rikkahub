@@ -25,6 +25,7 @@ class VisualDiagramSpecTest {
 
         assertNotNull(spec)
         assertEquals(3, spec!!.elements.size)
+        assertEquals(0, spec.skippedElementCount)
         assertEquals(VisualDiagramElement.Alignment.START, (spec.elements.last() as VisualDiagramElement.Label).alignment)
     }
 
@@ -36,7 +37,24 @@ class VisualDiagramSpecTest {
 
         assertNotNull(spec)
         assertEquals(2, spec!!.elements.size)
+        assertEquals(1, spec.skippedElementCount)
         assertEquals(12f, (spec.elements.first() as VisualDiagramElement.Label).fontSize)
+    }
+
+    @Test
+    fun `counts dropped force arrow when one of four arrows is out of bounds`() {
+        val spec = VisualDiagramSpec.fromJson(
+            """{"version":2,"width":100,"height":100,"elements":[
+                {"type":"arrow","from":[50,50],"to":[50,15],"color":"red"},
+                {"type":"arrow","from":[50,50],"to":[50,85],"color":"blue"},
+                {"type":"arrow","from":[50,50],"to":[85,50],"color":"green"},
+                {"type":"arrow","from":[50,50],"to":[120,50],"color":"orange"}
+            ]}""",
+        )
+
+        assertNotNull(spec)
+        assertEquals(3, spec!!.elements.size)
+        assertEquals(1, spec.skippedElementCount)
     }
 
     @Test

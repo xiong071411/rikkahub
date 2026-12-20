@@ -51,6 +51,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.material3.surfaceColorAtElevation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -68,6 +70,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalTextToolbar
 import androidx.compose.ui.platform.TextToolbar
@@ -156,6 +159,17 @@ fun StudyDetailPage(
         isRecentScroll && !listState.isScrollInProgress && settings.displaySetting.showMessageJumper && canScrollContent
     val jumperOnLeft = settings.displaySetting.messageJumperOnLeft
     val showReturnToChat = fromChat && navController.hasChatInBackStack()
+    val autoHideTopBar = settings.displaySetting.autoHideStudyTopBar
+    val topAppBarState = rememberTopAppBarState()
+    val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior(
+        state = topAppBarState,
+        canScroll = { autoHideTopBar },
+    )
+
+    LaunchedEffect(autoHideTopBar, packId, nodeId) {
+        topAppBarState.heightOffset = 0f
+        topAppBarState.contentOffset = 0f
+    }
 
     ChatFontProvider(displaySetting = settings.displaySetting) {
     val textScale = rememberStudyTextScale(settings.displaySetting)
@@ -311,6 +325,11 @@ fun StudyDetailPage(
     }
 
     Scaffold(
+        modifier = if (autoHideTopBar) {
+            Modifier.nestedScroll(scrollBehavior.nestedScrollConnection)
+        } else {
+            Modifier
+        },
         topBar = {
             TopAppBar(
                 title = {
@@ -320,6 +339,7 @@ fun StudyDetailPage(
                         overflow = TextOverflow.Ellipsis,
                     )
                 },
+                scrollBehavior = if (autoHideTopBar) scrollBehavior else null,
                 navigationIcon = {
                     FilledTonalIconButton(
                         onClick = { navigateBackToParentOrPop() },

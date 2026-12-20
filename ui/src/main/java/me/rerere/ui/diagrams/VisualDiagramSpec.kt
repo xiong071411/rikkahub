@@ -45,6 +45,7 @@ data class VisualDiagramSpec(
     val width: Float,
     val height: Float,
     val elements: List<VisualDiagramElement>,
+    val skippedElementCount: Int = 0,
 ) {
     companion object {
         fun fromJson(source: String): VisualDiagramSpec? = runCatching {
@@ -57,12 +58,17 @@ data class VisualDiagramSpec(
             val sourceElements = root["elements"] as? JsonArray ?: error("Missing elements")
             require(sourceElements.isNotEmpty() && sourceElements.size <= MAX_ELEMENTS)
             val elements = mutableListOf<VisualDiagramElement>()
+            var skippedElementCount = 0
             sourceElements.forEach { element ->
                 val group = runCatching {
                     val raw = element as JsonObject
                     expandDiagram(if ("version" in root) raw else legacyElement(raw), width, height)
                 }.getOrNull()
-                if (group != null) elements.addAll(group)
+                if (group != null) {
+                    elements.addAll(group)
+                } else {
+                    skippedElementCount++
+                }
                 require(elements.size <= 512)
             }
             require(elements.isNotEmpty())
@@ -71,6 +77,7 @@ data class VisualDiagramSpec(
                 width = width,
                 height = height,
                 elements = elements,
+                skippedElementCount = skippedElementCount,
             )
         }.getOrNull()
     }

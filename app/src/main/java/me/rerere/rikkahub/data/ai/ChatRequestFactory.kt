@@ -271,19 +271,20 @@ class ChatRequestFactory(
         val assistant = turn.assistant
         val hiddenTools = if (historyLimitReached) conversationHistoryToolNames else emptySet()
         val rawContextMessages = messages.limitContext(assistant.contextMessageLimit).withContinuationHint()
-        // 对存在资料中心答疑引用的用户消息，仅在内存请求副本中前置隐式原文上下文，不改写持久化消息
+        // 对存在资料中心答疑引用的用户消息，按从旧到新顺序仅在内存请求副本中前置隐式原文上下文，不改写持久化消息
         val studyCtxMap = studyRepository?.let { repo ->
-            val userMsgIds = rawContextMessages
+            val orderedUserMsgIds = rawContextMessages
                 .asSequence()
                 .filter { it.role == MessageRole.USER }
                 .map { it.id.toString() }
-                .toSet()
-            if (userMsgIds.isEmpty()) {
+                .distinct()
+                .toList()
+            if (orderedUserMsgIds.isEmpty()) {
                 emptyMap()
             } else {
                 repo.buildPromptContextForMessages(
                     conversationId = turn.conversationId.toString(),
-                    messageIds = userMsgIds,
+                    orderedMessageIds = orderedUserMsgIds,
                     messageIdToNodeId = turn.messageIdToNodeId,
                 )
             }

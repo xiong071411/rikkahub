@@ -153,13 +153,18 @@ data class StudyAskDraft(
     val bindDefaultConversation: Boolean = true,
 )
 
+internal const val STUDY_CONTEXT_SINGLE_MAX_CHARS = 3500
+internal const val STUDY_CONTEXT_COMPACT_MAX_CHARS = 800
+internal const val STUDY_CONTEXT_TOTAL_BUDGET_CHARS = 12000
+internal const val STUDY_CONTEXT_HARD_MAX_CHARS = 16000
+
 /** 拼接发往上游 LLM 的隐式资料引用上下文（限长防撑爆上下文窗口）。 */
 internal fun formatStudyPromptContext(
     titlePath: String,
     quoteText: String,
     blockTitle: String,
     blockContent: String,
-    maxChars: Int = 3500,
+    maxChars: Int = STUDY_CONTEXT_SINGLE_MAX_CHARS,
 ): String {
     val body = buildString {
         append("[资料中心引用上下文]\n")
@@ -176,9 +181,53 @@ internal fun formatStudyPromptContext(
             append("版块原文：\n").append(blockContent.trim())
         }
     }
-    return if (body.length > maxChars) {
-        body.take(maxChars - 12) + "\n...(内容已截断)"
+    return truncateStudyContext(body, maxChars)
+}
+
+/** 重复引用同一资料块或超出单次请求总预算时使用的精简上下文，保持历史前缀稳定并节省 Token。 */
+internal fun formatCompactStudyPromptContext(
+    titlePath: String,
+    quoteText: String,
+    blockTitle: String,
+    blockId: String,
+    nodeId: String,
+    note: String,
+    fallbackPreview: String = "",
+    maxChars: Int = STUDY_CONTEXT_COMPACT_MAX_CHARS,
+): String {
+    val body = buildString {
+        append("[资料中心引用上下文（精简）]\n")
+        if (titlePath.isNotBlank()) {
+            append("来源位置：").append(titlePath.trim()).append('\n')
+        }
+        if (quoteText.isNotBlank()) {
+            append("学生选中/引用片段：").append(quoteText.trim()).append('\n')
+        }
+        if (blockTitle.isNotBlank()) {
+            append("所在版块：").append(blockTitle.trim()).append('\n')
+        }
+        if (blockId.isNotBlank() || nodeId.isNotBlank()) {
+            val loc = buildList {
+                if (nodeId.isNotBlank()) add("nodeId=$nodeId")
+                if (blockId.isNotBlank()) add("blockId=$blockId")
+            }.joinToString(", ")
+            append("资料定位：").append(loc).append('\n')
+        }
+        if (fallbackPreview.isNotBlank()) {
+            append("正文摘录：").append(fallbackPreview.trim()).append('\n')
+        }
+        append("说明：").append(note.trim())
+    }
+    return truncateStudyContext(body, maxChars)
+}
+
+private fun truncateStudyContext(body: String, maxChars: Int): String {
+    val safeMax = maxChars.coerceAtLeast(1)
+    if (body.length <= safeMax) return body
+    val suffix = "\n...(内容已截断)"
+    return if (safeMax <= suffix.length) {
+        body.take(safeMax)
     } else {
-        body
+        body.take(safeMax - suffix.length) + suffix
     }
 }
