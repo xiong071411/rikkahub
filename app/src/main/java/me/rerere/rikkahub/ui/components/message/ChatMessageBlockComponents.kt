@@ -391,12 +391,11 @@ private fun MessageBlockHeaderBar(
                     maxLines = 1,
                 )
             }
-            Text(
-                text = title,
-                style = titleStyle,
-                color = colors.onSurface,
-                modifier = Modifier.weight(1f),
-            )
+            if (title.contains("\\(") || title.contains('$')) {
+                MarkdownBlock(content = title, style = titleStyle.copy(color = colors.onSurface), modifier = Modifier.weight(1f))
+            } else {
+                Text(text = title, style = titleStyle, color = colors.onSurface, modifier = Modifier.weight(1f))
+            }
             if (copyContent.isNotBlank()) {
                 Box(
                     modifier = Modifier

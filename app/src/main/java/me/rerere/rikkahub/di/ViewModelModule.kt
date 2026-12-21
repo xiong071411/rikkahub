@@ -41,6 +41,7 @@ val viewModelModule = module {
             context = get(),
             settingsStore = get(),
             chatService = get(),
+            syncEngine = get(),
             updateChecker = get(),
             analytics = get(),
             filesManager = get(),

@@ -53,6 +53,9 @@ object MessageBlockParser {
         option = RegexOption.IGNORE_CASE,
     )
     private val AtxHeadingRegex = Regex("^ {0,3}(#{1,6})\\s+(.+?)\\s*#*\\s*$")
+    private val BoldStepRegex = Regex(
+        """^ {0,3}\*\*((?:[①-⑳]|[一二三四五六七八九十]+[、.．]|\d{1,2}[、.．)]|[（(]\d{1,2}[）)]).{1,78})\*\*\s*$"""
+    )
     private val HorizontalRuleRegex = Regex("^ {0,3}([-*_])(?:\\s*\\1){2,}\\s*$")
     private val FenceOpenRegex = Regex("^ {0,3}(`{3,}|~{3,})(.*)$")
     private val FenceCloseRegex = Regex("^ {0,3}(`{3,}|~{3,})\\s*$")
@@ -157,16 +160,23 @@ object MessageBlockParser {
             return MessageBlockParseResult(emptyList(), usesExplicitMarkers = false)
         }
 
-        // 2. 自动按 Markdown 标题层级兜底（兼容所有历史长消息与未加标记的新回复）
-        if (text.length >= AUTO_HEADING_MIN_CHARS) {
-            val headingResult = parseByHeadings(lines, text.length)
-            if (headingResult != null) {
-                return headingResult
+        // 图示数据可能比正文长几千字。它仍参与懒加载切片，但不能决定章节粒度。
+        val visibleLength = if (text.contains("visual-diagram")) {
+            val state = ScanState()
+            var length = 0
+            for (line in lines) {
+                if (!state.inDiagram) length += line.length + 1
+                state.consume(line)
             }
+            length
+        } else {
+            text.length
+        }
+        if (visibleLength >= AUTO_HEADING_MIN_CHARS || text.contains("**")) {
+            parseByHeadings(lines, visibleLength)?.let { return it }
         }
 
-        // 3. 无标题的超长纯文本兜底：避免单 item 塞进万字导致手表主线程卡死
-        if (text.length >= FALLBACK_PLAIN_MIN_CHARS) {
+        if (visibleLength >= FALLBACK_PLAIN_MIN_CHARS) {
             val plainResult = parsePlainLongText(lines)
             if (plainResult != null) {
                 return plainResult
@@ -262,29 +272,43 @@ object MessageBlockParser {
     ): MessageBlockParseResult? {
         val state = ScanState()
         val headings = mutableListOf<HeadingHit>()
+        val steps = mutableListOf<HeadingHit>()
         for (i in lines.indices) {
             val line = lines[i]
             if (!state.inProtectedBlock) {
-                AtxHeadingRegex.matchEntire(line)?.let { match ->
-                    headings.add(
-                        HeadingHit(
-                            lineIndex = i,
-                            level = match.groupValues[1].length,
-                            rawTitle = match.groupValues[2].trim(),
-                        )
-                    )
+                val heading = AtxHeadingRegex.matchEntire(line)
+                if (heading != null) {
+                    headings.add(HeadingHit(i, heading.groupValues[1].length, heading.groupValues[2].trim()))
+                } else {
+                    BoldStepRegex.matchEntire(line)?.let {
+                        steps.add(HeadingHit(i, 2, it.groupValues[1].trim()))
+                    }
                 }
             }
             state.consume(line)
+        }
+        // 多个独立编号段可在短追问中构成完整的一组，仅有粗体强调时不拆。
+        if (headings.isEmpty() && steps.size in 2..45 && totalLength >= 180) {
+            headings.addAll(steps)
+        } else if (totalLength < AUTO_HEADING_MIN_CHARS) {
+            return null
         }
         if (headings.isEmpty()) return null
 
         val counts = IntArray(7)
         headings.forEach { counts[it.level]++ }
 
-        // 优先在 H1..H3 中选取最贴近题目/章节粒度的最细层级（2..45 块），
-        // 例如试卷分析里 H2=2..4、H3=15..16、H4=76..83 时精准命中 H3
-        var splitLevel = (3 downTo 1).firstOrNull { counts[it] in 2..45 }
+        // 优先选择有实际正文的父章节。纯大纲（如“逐题解析”）仍下钻到题目。
+        var splitLevel = (1..3).firstOrNull { level ->
+            counts[level] in 2..45 && headings.indices.count { idx ->
+                val h = headings[idx]
+                if (h.level != level) return@count false
+                val next = headings.getOrNull(idx + 1)
+                next == null || next.level <= level ||
+                    meaningfulCharCount(lines.subList(h.lineIndex + 1, next.lineIndex)) >= 24
+            } >= 2
+        }
+        if (splitLevel == null) splitLevel = (3 downTo 1).firstOrNull { counts[it] in 2..45 }
         if (splitLevel == null) {
             val topThreeCount = counts[1] + counts[2] + counts[3]
             if (topThreeCount >= 2) {
@@ -303,7 +327,17 @@ object MessageBlockParser {
 
         // 首个标题之前的导语
         val leadLines = trimEdgeBlankAndRuleLines(lines.subList(0, boundaries.first().lineIndex))
-        if (leadLines.isNotEmpty() && meaningfulCharCount(leadLines) >= 24) {
+        val mergeLead = if (leadLines.any { it.contains("visual-diagram") }) {
+            val scan = ScanState()
+            leadLines.sumOf { line ->
+                val size = if (scan.inDiagram) 0 else line.length
+                scan.consume(line)
+                size
+            } < 320
+        } else {
+            meaningfulCharCount(leadLines) < 320
+        }
+        if (leadLines.isNotEmpty() && !mergeLead) {
             val raw = leadLines.joinToString("\n").trim()
             val title = extractTitleFromLines(leadLines) ?: "开篇概览"
             blocks.add(
@@ -319,6 +353,10 @@ object MessageBlockParser {
 
         // 归并纯大纲父标题（例如 `## 逐题解析` 后紧跟 `### 第 5 题`，中间无正文）
         val pendingPrefixLines = mutableListOf<String>()
+        if (mergeLead && leadLines.isNotEmpty()) {
+            pendingPrefixLines.addAll(leadLines)
+            pendingPrefixLines.add("")
+        }
 
         for (i in boundaries.indices) {
             val current = boundaries[i]
@@ -636,6 +674,8 @@ object MessageBlockParser {
     private class ScanState {
         private var fenceChar: Char? = null
         private var fenceLen: Int = 0
+        var inDiagram = false
+            private set
         private var mathEnd: String? = null
 
         val inProtectedBlock: Boolean
@@ -649,6 +689,7 @@ object MessageBlockParser {
                     if (run[0] == fenceChar && run.length >= fenceLen) {
                         fenceChar = null
                         fenceLen = 0
+                        inDiagram = false
                     }
                 }
                 return
@@ -671,6 +712,7 @@ object MessageBlockParser {
                 val info = match.groupValues[2]
                 // CommonMark: 反引号围栏的 info string 不能包含反引号，防止把行内代码误判为围栏块
                 if (fence[0] == '~' || !info.contains('`')) {
+                    inDiagram = info.trim() == "visual-diagram"
                     fenceChar = fence[0]
                     fenceLen = fence.length
                     return

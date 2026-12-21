@@ -118,7 +118,7 @@ App 有一个 `distribution` 维度的 product flavor：`github`（默认）和 
 - 上文的 `./gradlew` 命令用于 Linux/macOS；Windows PowerShell 使用 `.\gradlew.bat`，例如 `.\gradlew.bat :app:assembleCoexistDebug`。JDK、Android SDK、签名及路径以当前开发环境配置为准，不套用另一台机器的绝对路径。
 - 编译、Gradle 单元测试和 Lint 统一在 GitHub CI 执行，本机不运行 Gradle 构建；本机只进行代码检查、轻量脚本验证和 CI 产物校验，避免挤占部署服务的内存。纯文档改动检查差异即可。
 - 日常开发、验证和生成测试 APK 不自动递增版本号、执行发布签名、上传安装包或更新发布门户。需要交付本地 APK 时，提供实际产物路径。
-- Git 提交标题使用简短中文并概括核心变更，只包含本次任务相关文件。推送前留意 `.github/workflows/build-arm32.yml`：当前向 `personal-main` 推送会触发构建和 GitHub Release 上传，不为本地验证主动推送代码或触发发布工作流。
+- Git 提交标题使用简短中文并概括核心变更，只包含本次任务相关文件。推送前留意 `.github/workflows/build-arm32.yml`：向 `personal-main` 推送会触发 CI 构建，门户九包使用 `[portal]`，GitHub Release 仅在版本标签或手动指定时上传，不为本地验证主动推送代码或触发发布工作流。
 
 ### 手表适配与个人构建变体
 
@@ -137,7 +137,7 @@ App 有一个 `distribution` 维度的 product flavor：`github`（默认）和 
 ### 发布与服务器部署
 
 - 仅在用户明确要求发布或部署时执行对应流程，再按需使用发布技能。生成 APK 本身不表示需要部署到服务器。
-- 发布时根据当前任务和部署配置确定目标服务器、目录、版本及下载链接；本机开发不默认连接旧服务器，不操作 tclock 项目的分发目录，也不要求启动或更新 8088 门户。
+- 发布时根据当前任务和部署配置确定目标服务器、目录、版本及下载链接；按任务需要可操作本机 8088 门户及其共享分发目录。用户要求发布到 8088 时，直接备份、更新并校验 RikkaHub 专区及安装包，保留其他项目和历史归档，无需重复确认。
 - 只有实际发布成功后才提供对应下载链接；本地验证报告说明改动、验证结果及本地产物路径。
 
 ### 自建 Web 与 Sync V2 同步契约

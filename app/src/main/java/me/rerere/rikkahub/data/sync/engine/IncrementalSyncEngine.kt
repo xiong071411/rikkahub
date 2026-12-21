@@ -557,6 +557,8 @@ class IncrementalSyncEngine(
     fun observeOutboxCount(): Flow<Int> =
         syncV2Dao.observeOutboxCount()
 
+    internal fun cloudApi() = CloudApi(okHttpClient, settingsStore, syncV2Dao)
+
     fun observeCurrentRevision(): Flow<Long> =
         syncV2Dao.observeMetaValue(META_CURSOR).map { it?.toLongOrNull() ?: 0L }
 

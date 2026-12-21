@@ -64,6 +64,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import me.rerere.ui.components.RikkaConfirmDialog
 import me.rerere.ui.toast.ToastType
@@ -134,7 +137,17 @@ fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null, as
     val scope = rememberCoroutineScope()
 
     val setting by vm.settings.collectAsStateWithLifecycle()
-    val conversation by vm.uiConversation.collectAsStateWithLifecycle()
+    val savedConversation by vm.uiConversation.collectAsStateWithLifecycle()
+    val cloudTurn by vm.cloud.turn.collectAsStateWithLifecycle()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val lastSaved = savedConversation.messageNodes.lastOrNull()?.currentMessage?.id
+    val cloudConfigured = setting.syncServerConfig.isSyncEndpointConfigured
+    if (cloudConfigured && lastSaved != null) {
+        LaunchedEffect(vm, lifecycle, lastSaved, setting.syncServerConfig.serverUrl) {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { vm.cloud.observe() }
+        }
+    }
+    val conversation = remember(savedConversation, cloudTurn) { savedConversation.withCloudPreview(cloudTurn) }
     val loadingJob by vm.conversationJob.collectAsStateWithLifecycle()
     val sessionActivity by vm.sessionActivity.collectAsStateWithLifecycle()
     val processingStatus by vm.processingStatus.collectAsStateWithLifecycle()
@@ -148,7 +161,7 @@ fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null, as
     val flatModel = remember(
         conversation.messageNodes,
         assistant,
-        loadingJob != null,
+        loadingJob != null || cloudTurn.active,
         sessionActivity == SessionActivity.Compressing,
         collapsedBlockKeys,
         flatListCache,
@@ -156,7 +169,7 @@ fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null, as
         ChatFlatListModel.build(
             nodes = conversation.messageNodes,
             assistant = assistant,
-            loading = loadingJob != null,
+            loading = loadingJob != null || cloudTurn.active,
             compressing = sessionActivity == SessionActivity.Compressing,
             collapsedBlockKeys = collapsedBlockKeys,
             cache = flatListCache,
@@ -398,6 +411,11 @@ private fun ChatPageContent(
 ) {
     val scope = rememberCoroutineScope()
     val toaster = LocalToaster.current
+    val cloud by vm.cloud.turn.collectAsStateWithLifecycle()
+    var chooseSend by remember { mutableStateOf(false) }
+    var regenerate by remember { mutableStateOf<me.rerere.ai.ui.UIMessage?>(null) }
+    var transfer by remember { mutableStateOf(false) }
+    val cloudEnabled = setting.syncServerConfig.isSyncEndpointConfigured
     val workspaceRepository: WorkspaceRepository = koinInject()
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -434,6 +452,70 @@ private fun ChatPageContent(
                 )
             )
         }.orEmpty()
+    }
+
+    fun sendCloud() {
+        if (currentChatModel == null || !cloudEnabled || loadingJob != null || vm.cloud.busy) {
+            toaster.show("请先配置同步服务、选择模型并等待当前任务结束", type = ToastType.Error)
+            return
+        }
+        chatScrollAnchor.anchorNextUserMessage(conversation.messageNodes)
+        vm.handleMessageSend(inputState.getContents(), inCloud = true)
+        inputState.clearInput()
+    }
+
+    if (chooseSend) {
+        AlertDialog(
+            onDismissRequest = { chooseSend = false },
+            title = { Text("发送这条消息") },
+            text = { Text("云端接收后可离线。下一条仍由本机生成。") },
+            confirmButton = { TextButton(onClick = {
+                chooseSend = false
+                sendCloud()
+            }) { Text("云端执行") } },
+            dismissButton = { TextButton(onClick = {
+                chooseSend = false
+                chatScrollAnchor.anchorNextUserMessage(conversation.messageNodes)
+                vm.handleMessageSend(inputState.getContents(), answer = false)
+                inputState.clearInput()
+            }) { Text("仅发送") } },
+        )
+    }
+    regenerate?.let { message ->
+        AlertDialog(
+            onDismissRequest = { regenerate = null },
+            title = { Text("重新生成") },
+            text = { Text("云端将使用当前会话的模型和已同步工具。已有回复会保留为分支。") },
+            confirmButton = { TextButton(onClick = {
+                regenerate = null
+                vm.cloud.request("regenerate", message.id)
+            }) { Text("云端生成") } },
+            dismissButton = { TextButton(onClick = {
+                regenerate = null
+                vm.regenerateAtMessage(message)
+            }) { Text("本机生成") } },
+        )
+    }
+    if (transfer) {
+        AlertDialog(
+            onDismissRequest = { transfer = false },
+            title = { Text("转到云端续写？") },
+            text = { Text("将停止本机生成，保留已有内容并重新请求模型，可能额外计费。已执行的命令不会迁移，请先确认工具状态。") },
+            confirmButton = { TextButton(onClick = {
+                transfer = false
+                vm.cloud.request("continue", conversation.messageNodes.lastOrNull()?.currentMessage?.id)
+            }) { Text("停止并续写") } },
+            dismissButton = { TextButton(onClick = { transfer = false }) { Text("取消") } },
+        )
+    }
+    if (cloud.status == "confirm") {
+        AlertDialog(
+            onDismissRequest = vm.cloud::dismiss,
+            title = { Text("云端能力有差异") },
+            text = { Text(cloud.warnings.joinToString("\n")) },
+            confirmButton = { TextButton(onClick = vm.cloud::start) { Text("仍在云端执行") } },
+            dismissButton = { TextButton(onClick = vm.cloud::dismiss) { Text("取消") } },
+        )
     }
 
     // 列表滚到标题栏下面时才显示胶囊背景，空页面或在顶部时按钮直接浮在背景上
@@ -611,6 +693,38 @@ private fun ChatPageContent(
                                 }
                             }
                         }
+                        if (cloud.active || cloud.status == "preparing" || cloud.error.isNotBlank()) {
+                            Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.secondaryContainer) {
+                                Row(
+                                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        cloud.error.ifBlank {
+                                            when (cloud.status) {
+                                                "preparing" -> "正在同步，请等云端确认"
+                                                "waiting" -> "云端等待工具确认"
+                                                else -> "云端执行中，可离线"
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        maxLines = 4,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (cloud.active) {
+                                        TextButton(onClick = { vm.cloud.action(true) }) { Text("停止") }
+                                    } else if (cloud.status != "preparing") {
+                                        if (cloud.status == "uncertain") {
+                                            TextButton(onClick = vm.cloud::start) { Text("重试") }
+                                        }
+                                        TextButton(onClick = vm.cloud::dismiss) { Text("关闭") }
+                                    }
+                                }
+                            }
+                        } else if (loadingJob != null && cloudEnabled && sessionActivity == SessionActivity.Generating) {
+                            TextButton(onClick = { transfer = true }) { Text("转到云端续写") }
+                        }
                         ChatInput(
                         onStartVoiceMode = onStartVoiceMode,
                         voiceState = voiceState,
@@ -633,6 +747,10 @@ private fun ChatPageContent(
                             vm.stopGeneration()
                         },
                         onSendClick = {
+                            if (vm.cloud.busy) {
+                                toaster.show("请先停止或等待云端任务完成", type = ToastType.Error)
+                                return@ChatInput
+                            }
                             if (currentChatModel == null) {
                                 toaster.show("请先选择模型", type = ToastType.Error)
                                 return@ChatInput
@@ -649,16 +767,14 @@ private fun ChatPageContent(
                             inputState.clearInput()
                         },
                         onLongSendClick = {
-                            if (inputState.isEditing()) {
-                                vm.handleMessageEdit(
-                                    parts = inputState.getContents(),
-                                    messageId = inputState.editingMessage!!,
-                                )
+                            if (vm.cloud.busy) {
+                                toaster.show("请先停止或等待云端任务完成", type = ToastType.Error)
+                            } else if (inputState.isEditing()) {
+                                vm.handleMessageEdit(inputState.editingMessage!!, inputState.getContents())
+                                inputState.clearInput()
                             } else {
-                                chatScrollAnchor.anchorNextUserMessage(conversation.messageNodes)
-                                vm.handleMessageSend(content = inputState.getContents(), answer = false)
+                                chooseSend = true
                             }
-                            inputState.clearInput()
                         },
                         onUpdateChatModel = vm::setChatModel,
                         onUpdateAssistant = vm::updateAssistant,
@@ -681,7 +797,7 @@ private fun ChatPageContent(
                 previewListState = previewListState,
                 selectionState = selectionState,
                 scrollAnchor = chatScrollAnchor,
-                loading = loadingJob != null,
+                loading = loadingJob != null || cloud.active,
                 compressing = sessionActivity == SessionActivity.Compressing,
                 processingStatus = processingStatus,
                 previewMode = previewMode,
@@ -701,7 +817,13 @@ private fun ChatPageContent(
                 onClearAllErrors = onClearAllErrors,
                 onRegenerate = {
                     chatScrollAnchor.anchorTurnOf(conversation.messageNodes, it.id)
-                    vm.regenerateAtMessage(it)
+                    if (!vm.cloud.busy) {
+                        if (cloudEnabled && it.id == conversation.messageNodes.lastOrNull()?.currentMessage?.id) {
+                            regenerate = it
+                        } else {
+                            vm.regenerateAtMessage(it)
+                        }
+                    }
                 },
                 onEdit = {
                     inputState.editingMessage = it.id
@@ -714,7 +836,7 @@ private fun ChatPageContent(
                     }
                 },
                 onDelete = {
-                    if (loadingJob != null) {
+                    if (loadingJob != null || vm.cloud.busy) {
                         vm.showDeleteBlockedWhileGeneratingError()
                     } else {
                         vm.deleteMessage(it)

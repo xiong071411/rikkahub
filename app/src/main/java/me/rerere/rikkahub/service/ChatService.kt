@@ -467,6 +467,24 @@ class ChatService(
         dispatchInbox(conversationId)
     }
 
+    // 通过同一收件箱落库，明确等到本条用户消息和资料引用都已写入再同步。
+    suspend fun storeCloudQuestion(
+        conversationId: Uuid,
+        content: List<UIMessagePart>,
+        draft: StudyAskDraft?,
+    ): Uuid {
+        val session = sessionManager.getOrCreate(conversationId)
+        val saved = CompletableDeferred<String?>()
+        val job = synchronized(session) {
+            check(session.canStartNextTurn && session.inbox.state.value.items.isEmpty()) { "请先结束当前生成或处理队列" }
+            session.inbox.resume()
+            session.inbox.enqueue(content, answer = false, reply = saved, studyAskDraft = draft)
+            checkNotNull(dispatchInbox(conversationId)) { "消息未提交" }
+        }
+        job.join()
+        return Uuid.parse(checkNotNull(saved.await()) { "已撤回消息" })
+    }
+
     fun sendMessage(
         conversationId: Uuid,
         content: List<UIMessagePart>,
@@ -579,7 +597,8 @@ class ChatService(
 
                 val result = if (queued.answer) runTurn(session) else null
 
-                queued.reply?.completeWith(runCatching {
+                if (!queued.answer) queued.reply?.complete(userMsg.id.toString())
+                else queued.reply?.completeWith(runCatching {
                     check(result != TurnResult.Failed) { context.getString(R.string.chat_page_voice_generation_failed) }
                     check((result as? TurnResult.Finished)?.reason !is AgentFinishReason.AwaitingApproval) {
                         context.getString(R.string.chat_page_voice_tool_approval)

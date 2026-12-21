@@ -102,6 +102,7 @@ class ChatVM(
     private val context: Application,
     private val settingsStore: SettingsStore,
     private val chatService: ChatService,
+    syncEngine: me.rerere.rikkahub.data.sync.engine.IncrementalSyncEngine,
     val updateChecker: UpdateChecker,
     private val analytics: FirebaseAnalytics,
     private val filesManager: FilesManager,
@@ -115,6 +116,7 @@ class ChatVM(
 ) : ViewModel() {
     private val _conversationId: Uuid = Uuid.parse(id)
     val conversation: StateFlow<Conversation> = chatService.getConversationFlow(_conversationId)
+    val cloud = CloudTurnController(_conversationId, context, viewModelScope, settingsStore, chatService, syncEngine, studyRepository)
     var chatListInitialized by mutableStateOf(false) // 聊天列表是否已经滚动到底部
 
     // 聊天输入状态 - 保存在 ViewModel 中避免 TransactionTooLargeException
@@ -487,7 +489,8 @@ class ChatVM(
      * @param content 消息内容
      * @param answer 是否触发消息生成，如果为false，则仅添加消息到消息列表中
      */
-    fun handleMessageSend(content: List<UIMessagePart>, answer: Boolean = true) {
+    fun handleMessageSend(content: List<UIMessagePart>, answer: Boolean = true, inCloud: Boolean = false) {
+        if (cloud.busy) return
         val studyDraft = studyAskSessionStore?.pendingDraft?.value
             ?.takeIf { it.targetConversationId == _conversationId.toString() }
         val hasPendingStudyImage = !studyDraft?.attachedAssetLocalPath.isNullOrBlank()
@@ -499,9 +502,19 @@ class ChatVM(
         resumeBannerDismissed = true
         updateReadingProgress(null)
 
+        fun send(parts: List<UIMessagePart>) {
+            if (inCloud) {
+                cloud.request("send", hasStudyRef = consumedDraft != null) {
+                    chatService.storeCloudQuestion(_conversationId, parts, consumedDraft)
+                }
+            } else {
+                chatService.sendMessage(_conversationId, parts, answer, studyAskDraft = consumedDraft)
+            }
+        }
+
         val rawAssetPath = consumedDraft?.attachedAssetLocalPath?.takeIf { it.isNotBlank() }
         if (rawAssetPath == null) {
-            chatService.sendMessage(_conversationId, content, answer, studyAskDraft = consumedDraft)
+            send(content)
             return
         }
 
@@ -527,7 +540,7 @@ class ChatVM(
                 }
             }
             if (finalContent.isEmptyInputMessage()) return@launch
-            chatService.sendMessage(_conversationId, finalContent, answer, studyAskDraft = consumedDraft)
+            send(finalContent)
         }
     }
 
@@ -580,6 +593,7 @@ class ChatVM(
         approved: Boolean,
         reason: String = ""
     ) {
+        if (cloud.turn.value.active) return cloud.action(false, toolCallId, approved, reason.orEmpty())
         analytics.logEvent("ai_tool_approval", null)
         chatService.handleToolApproval(_conversationId, toolCallId, approved, reason)
     }
@@ -588,6 +602,7 @@ class ChatVM(
         toolCallId: String,
         answer: String,
     ) {
+        if (cloud.turn.value.active) return cloud.action(false, toolCallId, true, answer = answer)
         analytics.logEvent("ai_tool_answer", null)
         chatService.handleToolApproval(_conversationId, toolCallId, approved = true, answer = answer)
     }

@@ -171,4 +171,36 @@ class MessageBlockParserTest {
         assertFalse(stripped.contains("<!-- block: 概览 -->"))
         assertTrue(stripped.contains("<!-- block: 保留 -->"))
     }
+
+    @Test
+    fun `physics sections retain the introduction and related cases without extra blocks`() {
+        val text = buildString {
+            appendLine("先比较两种力。")
+            repeat(6) {
+                appendLine("## 第 ${it + 1} 节")
+                appendLine("电场力不变，洛伦兹力随速度变化。".repeat(10))
+                if (it == 2) repeat(3) { step ->
+                    appendLine("### 速度情况 $step")
+                    appendLine("分析偏转情况。")
+                }
+            }
+        }
+        val blocks = MessageBlockParser.parse(text, true).blocks
+        assertEquals(6, blocks.size)
+        assertTrue(blocks.first().renderSlices.first().startsWith("先比较"))
+        assertTrue(blocks[2].rawContent.contains("速度情况 2"))
+    }
+
+    @Test
+    fun `numbered bold steps survive a diagram and fake headings in the fence are ignored`() {
+        val diagram = "```visual-diagram\n**① 伪标题**\n" + "x".repeat(4200) + "\n```"
+        assertFalse(MessageBlockParser.parse("简答\n$diagram\n\n说明", true).shouldFlatten)
+        val text = listOf("① 慢 \\(v<v_0\\)", "② 平衡", "③ 快").joinToString("\n") {
+            "**$it**\n" + "比较两种力的大小。".repeat(10)
+        }
+        val blocks = MessageBlockParser.parse("说明\n$diagram\n$text", true).blocks
+        assertEquals(3, blocks.size)
+        assertEquals("① 慢 \\(v<v_0\\)", blocks.first().title)
+        assertTrue(blocks.first().rawContent.contains(diagram))
+    }
 }
