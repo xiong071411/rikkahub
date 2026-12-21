@@ -407,7 +407,9 @@ class StudyRepository(
     }
 
     /**
-     * 解析本期的专属答疑会话 ID（拍板 1.A）：优先复用学科/整期绑定会话，若原会话已删除则自动新建。
+     * 解析本期的专属答疑会话 ID：
+     * - 有明确学科时严格按学科隔离，仅复用该学科绑定的会话，绝不回退到整期默认会话；
+     * - 无学科归属的节点才使用整期 defaultConversationId；若原会话已删除则自动新建。
      */
     suspend fun resolveQaConversationId(
         packId: String,
@@ -419,9 +421,12 @@ class StudyRepository(
         val subjectMap = runCatching {
             studyJson.decodeFromString<Map<String, String>>(pack.subjectConversationsJson)
         }.getOrDefault(emptyMap())
-        val existing = subject.trim().takeIf { it.isNotEmpty() }?.let { subjectMap[it] }
-            ?.takeIf { it.isNotBlank() }
-            ?: pack.defaultConversationId.takeIf { it.isNotBlank() }
+        val subj = subject.trim()
+        val existing = if (subj.isNotEmpty()) {
+            subjectMap[subj]?.takeIf { it.isNotBlank() }
+        } else {
+            pack.defaultConversationId.takeIf { it.isNotBlank() }
+        }
         if (existing != null && (conversationDao?.existsById(existing) != false)) {
             existing to false
         } else {
@@ -460,17 +465,27 @@ class StudyRepository(
         )
         studyDao.upsertQaLink(localEntity)
 
-        // 仅当用户选择绑定默认会话时，才更新本期或学科的默认答疑会话 ID，尊重「新开独立会话」选择
+        // 仅当用户选择绑定默认会话时，才更新对应学科或无学科的默认答疑会话 ID（失效时自动自愈重绑），尊重「新开独立会话」选择
         studyDao.getPackById(draft.packId)?.let { pack ->
             if (draft.bindDefaultConversation) {
                 val subjectMap = runCatching {
                     studyJson.decodeFromString<Map<String, String>>(pack.subjectConversationsJson)
                 }.getOrDefault(emptyMap()).toMutableMap()
                 val subj = draft.subject.trim()
-                if (subj.isNotEmpty() && subjectMap[subj].isNullOrBlank()) {
-                    subjectMap[subj] = conversationId
+                val prevDefault = pack.defaultConversationId
+                val nextDefault = if (subj.isNotEmpty()) {
+                    val prevBound = subjectMap[subj]
+                    if (prevBound.isNullOrBlank() || conversationDao?.existsById(prevBound) == false) {
+                        subjectMap[subj] = conversationId
+                    }
+                    prevDefault
+                } else {
+                    if (prevDefault.isBlank() || conversationDao?.existsById(prevDefault) == false) {
+                        conversationId
+                    } else {
+                        prevDefault
+                    }
                 }
-                val nextDefault = pack.defaultConversationId.ifBlank { conversationId }
                 studyDao.upsertPack(
                     pack.copy(
                         defaultConversationId = nextDefault,

@@ -173,7 +173,9 @@ class StudyDetailVM(
         attachedAsset: StudyBlockAssetEntity? = null,
     ): Pair<String, String?> {
         val state = uiState.value
-        val subject = state.node?.subject.orEmpty()
+        val subject = state.node?.subject?.trim()?.takeIf { it.isNotEmpty() }
+            ?: state.breadcrumbs.asReversed().firstNotNullOfOrNull { it.subject.trim().takeIf(String::isNotEmpty) }
+            ?: ""
         val (convId, _) = studyRepository.resolveQaConversationId(
             packId = packId,
             subject = subject,

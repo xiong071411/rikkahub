@@ -35,6 +35,7 @@ import me.rerere.rikkahub.data.db.entity.StudyBlockEntity
 import me.rerere.rikkahub.data.db.entity.StudyNodeEntity
 import me.rerere.rikkahub.data.db.entity.StudyPackEntity
 import me.rerere.rikkahub.data.db.entity.StudyQaLinkEntity
+import me.rerere.rikkahub.data.model.StudyAskDraft
 import me.rerere.rikkahub.data.model.StudyBlockDto
 import me.rerere.rikkahub.data.model.StudyNodeDto
 import me.rerere.rikkahub.data.model.StudyPackBundleDto
@@ -50,6 +51,7 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -488,6 +490,120 @@ class StudyToolsTest {
             assertTrue(budgeted.getValue("m4").contains("[资料中心引用上下文（精简）]"))
             assertTrue(budgeted.getValue("m5").contains("[资料中心引用上下文（精简）]"))
             assertTrue(budgeted.values.sumOf { it.length } <= 2300)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `resolveQaConversationId isolates sessions per subject and self heals deleted binding`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        dao = db.studyDao()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val dsFile = temporary.newFile("study_subj_settings.preferences_pb")
+            val dataStore = PreferenceDataStoreFactory.create(scope = scope) { dsFile }
+            val settingsStore = SettingsStore(dataStore, scope)
+            val codec = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+            val repo = StudyRepository(context, dao, settingsStore, OkHttpClient(), codec, db.conversationDao())
+
+            db.conversationDao().insert(ConversationEntity("conv-eng", "ast-a", "英语答疑", "[]", 1, 1, "[]", false))
+            db.conversationDao().insert(ConversationEntity("conv-phys-1", "ast-a", "物理答疑1", "[]", 1, 1, "[]", false))
+            db.conversationDao().insert(ConversationEntity("conv-phys-ind", "ast-a", "物理独立会话", "[]", 1, 1, "[]", false))
+            db.conversationDao().insert(ConversationEntity("conv-phys-2", "ast-a", "物理答疑2", "[]", 1, 1, "[]", false))
+            dao.upsertPacks(
+                listOf(
+                    pack("p-iso", "ast-a", "阶段复习").copy(
+                        defaultConversationId = "conv-eng",
+                        subjectConversationsJson = """{"英语":"conv-eng"}""",
+                    ),
+                ),
+            )
+            dao.insertNodes(listOf(node("n-phys", "p-iso", "", "物理", "物理题", 0)))
+
+            // 1. 即使存在遗留 defaultConversationId 与英语绑定，物理也绝不回退进英语会话
+            val (physFirstId, physFirstNew) = repo.resolveQaConversationId("p-iso", "物理", createNew = false)
+            assertTrue(physFirstNew)
+            assertNotEquals("conv-eng", physFirstId)
+
+            // 2. 写入物理默认绑定：仅更新 subjectConversations["物理"]，不改写 defaultConversationId 和英语绑定
+            repo.recordQaLinkLocal(
+                draft = StudyAskDraft(
+                    targetConversationId = "conv-phys-1",
+                    packId = "p-iso",
+                    nodeId = "n-phys",
+                    blockId = "",
+                    titlePath = "阶段复习 · 物理",
+                    quoteText = "受力分析",
+                    subject = "物理",
+                    bindDefaultConversation = true,
+                ),
+                conversationId = "conv-phys-1",
+                messageId = "m-phys-1",
+                nodeMsgId = "nm-phys-1",
+                questionPreview = "为什么受静摩擦力？",
+            )
+            val afterPhysBind = dao.getPackById("p-iso")!!
+            assertEquals("conv-eng", afterPhysBind.defaultConversationId)
+            val map1 = codec.decodeFromString<Map<String, String>>(afterPhysBind.subjectConversationsJson)
+            assertEquals("conv-eng", map1["英语"])
+            assertEquals("conv-phys-1", map1["物理"])
+
+            val (physReuseId, physReuseNew) = repo.resolveQaConversationId("p-iso", "物理", createNew = false)
+            assertFalse(physReuseNew)
+            assertEquals("conv-phys-1", physReuseId)
+            val (mathId, mathNew) = repo.resolveQaConversationId("p-iso", "数学", createNew = false)
+            assertTrue(mathNew)
+            assertNotEquals("conv-eng", mathId)
+            assertNotEquals("conv-phys-1", mathId)
+
+            // 3. 长按新开独立会话（bindDefaultConversation = false）不覆盖物理默认绑定
+            repo.recordQaLinkLocal(
+                draft = StudyAskDraft(
+                    targetConversationId = "conv-phys-ind",
+                    packId = "p-iso",
+                    nodeId = "n-phys",
+                    blockId = "",
+                    titlePath = "阶段复习 · 物理",
+                    quoteText = "牛顿第三定律",
+                    subject = "物理",
+                    bindDefaultConversation = false,
+                ),
+                conversationId = "conv-phys-ind",
+                messageId = "m-phys-ind",
+                nodeMsgId = "nm-phys-ind",
+                questionPreview = "独立提问",
+            )
+            val map2 = codec.decodeFromString<Map<String, String>>(dao.getPackById("p-iso")!!.subjectConversationsJson)
+            assertEquals("conv-phys-1", map2["物理"])
+
+            // 4. 删除物理会话后：解析自动新建，下次默认提问自动自愈重绑
+            db.conversationDao().deleteById("conv-phys-1")
+            val (physHealedCandidate, physHealedNew) = repo.resolveQaConversationId("p-iso", "物理", createNew = false)
+            assertTrue(physHealedNew)
+            assertNotEquals("conv-phys-1", physHealedCandidate)
+            repo.recordQaLinkLocal(
+                draft = StudyAskDraft(
+                    targetConversationId = "conv-phys-2",
+                    packId = "p-iso",
+                    nodeId = "n-phys",
+                    blockId = "",
+                    titlePath = "阶段复习 · 物理",
+                    quoteText = "动能定理",
+                    subject = "物理",
+                    bindDefaultConversation = true,
+                ),
+                conversationId = "conv-phys-2",
+                messageId = "m-phys-2",
+                nodeMsgId = "nm-phys-2",
+                questionPreview = "合外力做功",
+            )
+            val map3 = codec.decodeFromString<Map<String, String>>(dao.getPackById("p-iso")!!.subjectConversationsJson)
+            assertEquals("conv-phys-2", map3["物理"])
+            assertEquals("conv-eng", map3["英语"])
         } finally {
             scope.cancel()
         }

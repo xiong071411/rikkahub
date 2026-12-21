@@ -13,6 +13,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -59,7 +61,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -70,8 +74,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalTextToolbar
 import androidx.compose.ui.platform.TextToolbar
 import androidx.compose.ui.platform.TextToolbarStatus
@@ -248,7 +255,24 @@ fun StudyDetailPage(
     // 捕获划词选区工具条状态，用于提供悬浮「针对选中内容问 AI」操作条
     var activeSelectionCopy by remember { mutableStateOf<(() -> Unit)?>(null) }
     var activeSelectionBlockId by remember { mutableStateOf("") }
+    val selectionResetNonces = remember { mutableStateMapOf<String, Int>() }
+    var capturingSelection by remember { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
+    val haptic = LocalHapticFeedback.current
     val delegateToolbar = LocalTextToolbar.current
+
+    fun dismissSelection(clearTextSelection: Boolean = true) {
+        val prevBlockId = activeSelectionBlockId
+        activeSelectionCopy = null
+        activeSelectionBlockId = ""
+        runCatching { delegateToolbar.hide() }
+        if (clearTextSelection) {
+            focusManager.clearFocus(force = true)
+            if (prevBlockId.isNotBlank()) {
+                selectionResetNonces[prevBlockId] = (selectionResetNonces[prevBlockId] ?: 0) + 1
+            }
+        }
+    }
 
     fun launchAskAi(
         blockId: String,
@@ -270,6 +294,33 @@ fun StudyDetailPage(
                 chatId = parsedConv,
                 assistantId = parsedAsst,
             )
+        }
+    }
+
+    fun askFromActiveSelection(createNew: Boolean) {
+        if (capturingSelection) return
+        val copyAction = activeSelectionCopy
+        val targetBlock = activeSelectionBlockId
+        if (copyAction == null) {
+            dismissSelection(clearTextSelection = true)
+            toaster.show("未能获取选中文本，请重新选中后重试", type = ToastType.Error)
+            return
+        }
+        capturingSelection = true
+        scope.launch {
+            val picked = try {
+                // 必须先完成复制捕获再清理选区，否则重置选择容器会导致剪贴板捕获为空
+                captureSelectionTextFromCopy(context, copyAction)
+            } finally {
+                capturingSelection = false
+                dismissSelection(clearTextSelection = true)
+            }
+            if (picked.isNullOrBlank()) {
+                // 绝不回退读取旧剪贴板，避免将无关私人剪贴板内容带入 AI 提问
+                toaster.show("未能获取选中文本，请重新选中后重试", type = ToastType.Error)
+            } else {
+                launchAskAi(blockId = targetBlock, quote = picked, createNew = createNew)
+            }
         }
     }
 
@@ -395,46 +446,57 @@ fun StudyDetailPage(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .navigationBarsPadding()
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        FilledTonalButton(
-                            onClick = {
-                                val copyAction = activeSelectionCopy
-                                val targetBlock = activeSelectionBlockId
-                                activeSelectionCopy = null
-                                delegateToolbar.hide()
-                                if (copyAction == null) {
-                                    toaster.show("未能获取选中文本，请重新选中后重试", type = ToastType.Error)
-                                    return@FilledTonalButton
-                                }
-                                scope.launch {
-                                    val picked = captureSelectionTextFromCopy(context, copyAction)
-                                    if (picked.isNullOrBlank()) {
-                                        // 绝不回退读取旧剪贴板，避免将无关私人剪贴板内容带入 AI 提问
-                                        toaster.show("未能获取选中文本，请重新选中后重试", type = ToastType.Error)
-                                    } else {
-                                        launchAskAi(blockId = targetBlock, quote = picked)
-                                    }
-                                }
-                            },
-                            modifier = Modifier.weight(1f),
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(CircleShape)
+                                .combinedClickable(
+                                    enabled = !capturingSelection,
+                                    onClick = { askFromActiveSelection(createNew = false) },
+                                    onLongClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        askFromActiveSelection(createNew = true)
+                                    },
+                                ),
                         ) {
-                            Icon(HugeIcons.Sparkles, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.size(6.dp))
-                            Text("针对选中内容问 AI", maxLines = 1)
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(HugeIcons.Sparkles, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                    Text(
+                                        text = "针对选中内容问 AI",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = "长按新开独立会话",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f),
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
                         }
                         IconButton(onClick = {
                             activeSelectionCopy?.invoke()
-                            activeSelectionCopy = null
-                            delegateToolbar.hide()
+                            dismissSelection(clearTextSelection = true)
                         }) {
                             Icon(HugeIcons.Copy01, contentDescription = "复制")
                         }
                         IconButton(onClick = {
-                            activeSelectionCopy = null
-                            delegateToolbar.hide()
+                            dismissSelection(clearTextSelection = true)
                         }) {
                             Icon(HugeIcons.Cancel01, contentDescription = "关闭")
                         }
@@ -677,6 +739,7 @@ fun StudyDetailPage(
                         onSelectionHide = {
                             if (activeSelectionBlockId == block.id) {
                                 activeSelectionCopy = null
+                                activeSelectionBlockId = ""
                             }
                         },
                     )
@@ -689,6 +752,7 @@ fun StudyDetailPage(
                     highlighted = activeHighlightBlockId == block.id,
                     textScale = textScale,
                     textToolbar = blockToolbar,
+                    selectionResetNonce = selectionResetNonces[block.id] ?: 0,
                     resolveAssetFile = vm::ensureAssetLocalFile,
                     onAskBlock = { createNew ->
                         launchAskAi(
@@ -972,11 +1036,13 @@ private fun StudyBlockCard(
     highlighted: Boolean,
     textScale: StudyTextScale,
     textToolbar: TextToolbar,
+    selectionResetNonce: Int,
     resolveAssetFile: suspend (StudyBlockAssetEntity) -> File?,
     onAskBlock: (createNew: Boolean) -> Unit,
     onAskDiagram: (StudyBlockAssetEntity) -> Unit,
     onClickQaLinks: (List<StudyQaLinkEntity>) -> Unit,
 ) {
+    val haptic = LocalHapticFeedback.current
     var menuExpanded by remember { mutableStateOf(false) }
     var rawExpanded by remember { mutableStateOf(false) }
     val borderColor by animateColorAsState(
@@ -1009,13 +1075,22 @@ private fun StudyBlockCard(
                 )
                 Box {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(
-                            onClick = { onAskBlock(false) },
-                            modifier = Modifier.size(32.dp),
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .combinedClickable(
+                                    onClick = { onAskBlock(false) },
+                                    onLongClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onAskBlock(true)
+                                    },
+                                ),
+                            contentAlignment = Alignment.Center,
                         ) {
                             Icon(
                                 imageVector = HugeIcons.MessageQuestion,
-                                contentDescription = "就这块问 AI",
+                                contentDescription = "就这块问 AI（长按新开独立会话）",
                                 modifier = Modifier.size(18.dp),
                                 tint = MaterialTheme.colorScheme.primary,
                             )
@@ -1060,11 +1135,14 @@ private fun StudyBlockCard(
                     LocalTextStyle provides markdownBodyStyle,
                     LocalTextToolbar provides textToolbar,
                 ) {
-                    SelectableContent {
-                        MarkdownBlock(
-                            content = block.contentMd,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                    // 仅按当前块递增 nonce 重建选择容器，彻底清除高亮与拖动手柄，防止底栏收起时重排重新弹回
+                    key(selectionResetNonce) {
+                        SelectableContent {
+                            MarkdownBlock(
+                                content = block.contentMd,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                     }
                 }
             }
