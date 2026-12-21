@@ -9,6 +9,8 @@ import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.data.model.Assistant
+import me.rerere.rikkahub.data.model.Conversation
+import me.rerere.rikkahub.data.sync.engine.CloudTurn
 import me.rerere.rikkahub.data.model.MessageNode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -20,6 +22,27 @@ import org.junit.Test
 import kotlin.uuid.Uuid
 
 class ChatFlatListModelTest {
+
+    @Test
+    fun cloudPreviewLeavesHistoryIntactAndReplacesOnlyItsOwnPlaceholder() {
+        val nodes = buildChunkedConversationNodes()
+        val saved = Conversation(assistantId = Uuid.random(), messageNodes = nodes)
+        val job = CloudTurn(
+            status = "waiting",
+            nodeId = nodes.last().id,
+            messageId = Uuid.random(),
+            parts = listOf(UIMessagePart.Text("云端进度")),
+        )
+        val first = saved.withCloudPreview(job)
+        val next = first.withCloudPreview(job.copy(status = "running"))
+        assertEquals(1, saved.messageNodes.last().messages.size)
+        assertEquals(2, next.messageNodes.last().messages.size)
+        assertEquals(job.messageId, next.currentMessages.last().id)
+        assertEquals(job.parts, next.currentMessages.last().parts)
+        assertSame(saved, saved.withCloudPreview(job.copy(status = "done")))
+        val newQuestion = saved.copy(messageNodes = nodes.take(1))
+        assertEquals(2, newQuestion.withCloudPreview(job).messageNodes.size)
+    }
 
     private fun buildChunkedConversationNodes(): List<MessageNode> {
         val userNode = MessageNode(

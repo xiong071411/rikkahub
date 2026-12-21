@@ -7,11 +7,9 @@ import hashlib
 import html
 import json
 import os
-import re
 import shutil
 from pathlib import Path
 
-from verify_release_apks import verify
 
 
 def main() -> None:
@@ -26,6 +24,8 @@ def main() -> None:
     parser.add_argument("--summary", required=True)
     parser.add_argument("--dry-run", action="store_true", help="校验安装包与门户内容，不写入文件")
     args = parser.parse_args()
+    os.environ["FULL_PORTAL"] = "true"
+    from verify_release_apks import verify
     records = verify(args.artifact_dir, args.build_tools, args.version_code, args.version_name, args.commit)
     portal = args.portal_dir.resolve()
     apks = portal / "apks"
@@ -33,42 +33,35 @@ def main() -> None:
     original = index.read_text(encoding="utf-8")
     start = original.index("<!-- RikkaHub 专区 -->")
     end = original.index('<div class="section-header">历史版本归档')
-    current = original[start:end]
-    current = re.sub(r"<!-- 当前原包名版 -->.*", "", current, flags=re.DOTALL)
-    current = re.sub(r'<a[^>]+href="apks/rikkahub-v[^"/]+-build[0-9]+-(?:coexist|coexistNormal)-(?:arm64-v8a|x86_64)\.apk"[^>]*>.*?</a>', "", current, flags=re.DOTALL)
-    current = re.sub(r"v\d+\.\d+\.\d+", f"v{args.version_name}", current)
-    current = re.sub(r"Build \d+", f"Build {args.version_code}", current)
-    current = re.sub(r"build\d+", f"build{args.version_code}", current)
-    current, summary_count = re.subn(
-        r'(<tr><td class="meta-label">全新特性:</td><td class="meta-val">).*?(</td></tr>)',
-        lambda match: match.group(1) + html.escape(args.summary) + match.group(2),
-        current,
-    )
-    if summary_count != 2:
-        raise ValueError("门户模板中的变体更新摘要数量不正确")
+    # 兼容之前的三包门户。只在约定的边界内生成当前版本区，避免继承旧包大小或架构。
     by_pair = {(row["flavor"], row["abi"]): row for row in records}
-    for flavor in ("coexist", "coexistNormal"):
-        anchor = by_pair[(flavor, "armeabi-v7a")]["versioned_filename"]
-        pattern = r'(<a[^>]+href="apks/' + re.escape(anchor) + r'"[^>]*>.*?</a>)'
-        extra = "".join(
-            '<a class="btn" style="background-color: #238636; color: #ffffff; flex: 1; min-width: 200px;" href="apks/'
-            + by_pair[(flavor, abi)]["versioned_filename"] + '">⬇ ' + label + f'（Build {args.version_code}）</a>'
-            for abi, label in (("arm64-v8a", "64位 ARM 专版"),)
-        )
-        current, count = re.subn(pattern, lambda match: match.group(1) + "\n" + extra, current, count=1, flags=re.DOTALL)
-        if count != 1:
-            raise ValueError("找不到共存版的架构按钮")
-    official_links = "".join(
-        '<a class="btn" style="background-color: #8957e5; color: #ffffff;" href="apks/'
-        + by_pair[("github", abi)]["versioned_filename"] + '">⬇ ' + label + f'（Build {args.version_code}）</a>'
-        for abi, label in (("armeabi-v7a", "32位 ARM 专版"), ("arm64-v8a", "64位 ARM 专版"),
-                           ("universal", "全架构通用包"))
-    )
+    current = original[start:original.index('<div class="tips-green">', start, end)]
     current += (
-        '<!-- 当前原包名版 -->\n<div class="card card-highlight"><div class="card-title rikka-title">'
-        + f'RikkaHub v{args.version_name} (Build {args.version_code}) · 原包名 50% 微缩版</div>'
-        + '<p class="meta-val">me.rerere.rikkahub</p>' + official_links + '</div>\n'
+        f'<div class="tips-green"><b>RikkaHub v{args.version_name} / Build {args.version_code}</b><br>'
+        f'{html.escape(args.summary)}<br>不清楚设备架构时请选择 ARM 通用包，覆盖安装请选择原有包名。'
+        f'<br><a style="color: #58a6ff;" href="apks/SHA256SUMS-v{args.version_name}-build{args.version_code}.txt">'
+        '查看安装包 SHA-256 校验清单</a></div>\n'
     )
+    for flavor, label, color, preferred in (
+        ("coexistNormal", "手机共存版 · 100% 正常比例", "#1f6feb", "arm64-v8a"),
+        ("coexist", "手表共存版 · 50% 缩放", "#238636", "armeabi-v7a"),
+        ("github", "原包名版 · 50% 缩放", "#8957e5", "armeabi-v7a"),
+    ):
+        package = by_pair[flavor, preferred]["package"]
+        current += (
+            f'<div class="card" style="border: 2px solid {color}">'
+            f'<div class="card-title rikka-title">{label}</div>'
+            f'<p class="meta-val">{package}</p>'
+            '<div style="display: flex; gap: 8px; flex-wrap: wrap;">'
+        )
+        abis = {"armeabi-v7a": "ARM 32 位", "arm64-v8a": "ARM 64 位", "universal": "ARM 通用包"}
+        for abi in sorted(abis, key=lambda key: key != preferred):
+            row = by_pair[flavor, abi]
+            current += (
+                f'<a class="btn" style="background-color: {color}; flex: 1; min-width: 200px;" '
+                f'href="apks/{row["versioned_filename"]}">⬇ {abis[abi]} · {row["size"] / 1048576:.2f} MB</a>\n'
+            )
+        current += '</div></div>\n'
     updated = original[:start] + current + original[end:]
     for row in records:
         if current.count(f'href="apks/{row["versioned_filename"]}"') != 1:

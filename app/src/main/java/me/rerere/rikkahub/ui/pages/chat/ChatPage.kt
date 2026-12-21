@@ -454,8 +454,12 @@ private fun ChatPageContent(
         }.orEmpty()
     }
 
+    val chatScrollAnchor = remember(setting.displaySetting.chatScrollMode) {
+        ChatScrollAnchorState(followReply = setting.displaySetting.chatScrollMode == ChatScrollMode.FOLLOW_REPLY)
+    }
+
     fun sendCloud() {
-        if (currentChatModel == null || !cloudEnabled || loadingJob != null || vm.cloud.busy) {
+        if (currentChatModel == null || !cloudEnabled || loadingJob != null || vm.cloud.busy || vm.messageQueue.value.items.isNotEmpty()) {
             toaster.show("请先配置同步服务、选择模型并等待当前任务结束", type = ToastType.Error)
             return
         }
@@ -490,10 +494,20 @@ private fun ChatPageContent(
                 regenerate = null
                 vm.cloud.request("regenerate", message.id)
             }) { Text("云端生成") } },
-            dismissButton = { TextButton(onClick = {
-                regenerate = null
-                vm.regenerateAtMessage(message)
-            }) { Text("本机生成") } },
+            dismissButton = {
+                Column {
+                    if (message.role == me.rerere.ai.core.MessageRole.ASSISTANT) {
+                        TextButton(onClick = {
+                            regenerate = null
+                            vm.cloud.request("continue", message.id)
+                        }) { Text("保留原文并云端续写") }
+                    }
+                    TextButton(onClick = {
+                        regenerate = null
+                        vm.regenerateAtMessage(message)
+                    }) { Text("本机生成") }
+                }
+            },
         )
     }
     if (transfer) {
@@ -503,7 +517,12 @@ private fun ChatPageContent(
             text = { Text("将停止本机生成，保留已有内容并重新请求模型，可能额外计费。已执行的命令不会迁移，请先确认工具状态。") },
             confirmButton = { TextButton(onClick = {
                 transfer = false
-                vm.cloud.request("continue", conversation.messageNodes.lastOrNull()?.currentMessage?.id)
+                val last = conversation.messageNodes.lastOrNull()?.currentMessage
+                if (last?.getTools()?.any { !it.isExecuted } == true) {
+                    toaster.show("请先等待工具执行完成", type = ToastType.Error)
+                } else {
+                    vm.cloud.request("continue", last?.id)
+                }
             }) { Text("停止并续写") } },
             dismissButton = { TextButton(onClick = { transfer = false }) { Text("取消") } },
         )
@@ -521,9 +540,6 @@ private fun ChatPageContent(
     // 列表滚到标题栏下面时才显示胶囊背景，空页面或在顶部时按钮直接浮在背景上
     // 概览页有自己的列表，切过去后跟着它判断
     val previewListState = rememberLazyListState()
-    val chatScrollAnchor = remember(setting.displaySetting.chatScrollMode) {
-        ChatScrollAnchorState(followReply = setting.displaySetting.chatScrollMode == ChatScrollMode.FOLLOW_REPLY)
-    }
     val listScrolledUnderTopBar by remember(chatListState, previewListState) {
         derivedStateOf {
             if (previewMode) previewListState.canScrollBackward else chatListState.canScrollBackward
@@ -770,7 +786,7 @@ private fun ChatPageContent(
                             if (vm.cloud.busy) {
                                 toaster.show("请先停止或等待云端任务完成", type = ToastType.Error)
                             } else if (inputState.isEditing()) {
-                                vm.handleMessageEdit(inputState.editingMessage!!, inputState.getContents())
+                                vm.handleMessageEdit(parts = inputState.getContents(), messageId = inputState.editingMessage!!)
                                 inputState.clearInput()
                             } else {
                                 chooseSend = true

@@ -56,7 +56,7 @@ class CloudTurnController(
     val turn = state.asStateFlow()
     private var pending: JsonObject? = null
     private val refresh = MutableStateFlow(0)
-    val busy get() = state.value.active || state.value.status in setOf("preparing", "confirm")
+    val busy get() = state.value.active || state.value.status in setOf("preparing", "confirm", "uncertain")
 
     fun dismiss() {
         pending = null
@@ -75,7 +75,11 @@ class CloudTurnController(
             try {
                 val cfg = settings.awaitLoaded().syncServerConfig
                 check(cfg.isSyncEndpointConfigured) { "请先配置增量同步服务" }
-                if (mode == "continue") chat.stopGeneration(id)
+                if (mode == "continue" && chat.isConversationBusyForSync(id)) {
+                    check(chat.getConversationFlow(id).value.messageNodes.lastOrNull()?.currentMessage
+                        ?.getTools()?.none { !it.isExecuted } != false) { "请等待工具执行完成后再续写" }
+                    chat.stopGeneration(id)
+                }
                 val target = save?.invoke() ?: source ?: error("没有可提交的消息")
                 check(!chat.isConversationBusyForSync(id)) { "请先处理本地队列" }
                 if (hasStudyRef) study?.flushPendingQaSync(force = true)
@@ -163,12 +167,14 @@ class CloudTurnController(
                     val next = api.request(id, after)
                     if (state.value !== before) break
                     if (!next.active) {
-                        if (before.active || next.status in setOf("failed", "interrupted")) {
+                        val node = chat.getConversationFlow(id).value.messageNodes.lastOrNull()
+                        val latest = node != null && node.id == next.nodeId
+                        if (before.active || (latest && next.status in setOf("failed", "interrupted"))) {
                             state.value = next
                         }
-                        if (before.active || (next.messageId != null && chat.getConversationFlow(id).value
-                                .messageNodes.lastOrNull()?.messages?.none { msg -> msg.id == next.messageId && msg.finishedAt != null } == true)
-                        ) engine.startBackgroundSync()
+                        if (before.active || (latest && node?.currentMessage?.finishedAt == null)) {
+                            engine.startBackgroundSync()
+                        }
                         break
                     }
                     state.value = next
