@@ -593,7 +593,7 @@ class ChatVM(
         approved: Boolean,
         reason: String = ""
     ) {
-        if (cloud.turn.value.active) return cloud.action(false, toolCallId, approved, reason)
+        if (cloud.turn.value.showingReply) return cloud.action(false, toolCallId, approved, reason)
         analytics.logEvent("ai_tool_approval", null)
         chatService.handleToolApproval(_conversationId, toolCallId, approved, reason)
     }
@@ -602,7 +602,7 @@ class ChatVM(
         toolCallId: String,
         answer: String,
     ) {
-        if (cloud.turn.value.active) return cloud.action(false, toolCallId, true, answer = answer)
+        if (cloud.turn.value.showingReply) return cloud.action(false, toolCallId, true, answer = answer)
         analytics.logEvent("ai_tool_answer", null)
         chatService.handleToolApproval(_conversationId, toolCallId, approved = true, answer = answer)
     }

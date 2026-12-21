@@ -45,6 +45,7 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -99,6 +100,7 @@ import me.rerere.rikkahub.data.model.Assistant
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.data.sync.engine.AttachmentHydrationManager
+import me.rerere.rikkahub.data.sync.engine.CloudTurn
 import me.rerere.rikkahub.data.sync.v2.AttachmentPathNormalizer
 import me.rerere.rikkahub.service.BackgroundShellStatus
 import me.rerere.rikkahub.service.ChatError
@@ -147,6 +149,9 @@ fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null, as
             lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { vm.cloud.observe() }
         }
     }
+    if (cloudTurn.awaitingSync && savedConversation.hasCloudResult(cloudTurn)) {
+        SideEffect { vm.cloud.resultVisible(cloudTurn) }
+    }
     val conversation = remember(savedConversation, cloudTurn) { savedConversation.withCloudPreview(cloudTurn) }
     val loadingJob by vm.conversationJob.collectAsStateWithLifecycle()
     val sessionActivity by vm.sessionActivity.collectAsStateWithLifecycle()
@@ -161,7 +166,7 @@ fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null, as
     val flatModel = remember(
         conversation.messageNodes,
         assistant,
-        loadingJob != null || cloudTurn.active,
+        loadingJob != null || cloudTurn.showingReply,
         sessionActivity == SessionActivity.Compressing,
         collapsedBlockKeys,
         flatListCache,
@@ -169,7 +174,7 @@ fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null, as
         ChatFlatListModel.build(
             nodes = conversation.messageNodes,
             assistant = assistant,
-            loading = loadingJob != null || cloudTurn.active,
+            loading = loadingJob != null || cloudTurn.showingReply,
             compressing = sessionActivity == SessionActivity.Compressing,
             collapsedBlockKeys = collapsedBlockKeys,
             cache = flatListCache,
@@ -275,6 +280,7 @@ fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null, as
                 onStartVoiceMode = startVoiceMode,
                 inputState = inputState,
                 loadingJob = loadingJob,
+                cloud = cloudTurn,
                 sessionActivity = sessionActivity,
                 processingStatus = processingStatus,
                 setting = setting,
@@ -310,6 +316,7 @@ fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null, as
                     onStartVoiceMode = startVoiceMode,
                     inputState = inputState,
                     loadingJob = loadingJob,
+                    cloud = cloudTurn,
                     sessionActivity = sessionActivity,
                     processingStatus = processingStatus,
                     setting = setting,
@@ -361,6 +368,7 @@ fun ChatPage(id: Uuid, text: String?, files: List<Uri>, nodeId: Uuid? = null, as
                     onStartVoiceMode = startVoiceMode,
                     inputState = inputState,
                     loadingJob = loadingJob,
+                    cloud = cloudTurn,
                     sessionActivity = sessionActivity,
                     processingStatus = processingStatus,
                     setting = setting,
@@ -391,6 +399,7 @@ private fun ChatPageContent(
     onStartVoiceMode: () -> Unit,
     inputState: ChatInputState,
     loadingJob: Job?,
+    cloud: CloudTurn,
     sessionActivity: SessionActivity?,
     processingStatus: String? = null,
     setting: Settings,
@@ -411,7 +420,6 @@ private fun ChatPageContent(
 ) {
     val scope = rememberCoroutineScope()
     val toaster = LocalToaster.current
-    val cloud by vm.cloud.turn.collectAsStateWithLifecycle()
     var chooseSend by remember { mutableStateOf(false) }
     var regenerate by remember { mutableStateOf<me.rerere.ai.ui.UIMessage?>(null) }
     var transfer by remember { mutableStateOf(false) }
@@ -456,6 +464,19 @@ private fun ChatPageContent(
 
     val chatScrollAnchor = remember(setting.displaySetting.chatScrollMode) {
         ChatScrollAnchorState(followReply = setting.displaySetting.chatScrollMode == ChatScrollMode.FOLLOW_REPLY)
+    }
+
+    val cloudFollow = remember(chatListState, conversation.id) { CloudScrollFollow() }
+    SideEffect {
+        val follow = cloudFollow.onRender(
+            jobId = cloud.jobId,
+            showing = cloud.showingReply,
+            model = flatModel,
+            atBottom = !chatListState.canScrollForward,
+            allowFollow = chatScrollAnchor.followReply && !chatListState.isScrollInProgress &&
+                !previewMode && !selectionState.selecting,
+        )
+        if (follow) chatListState.requestScrollToItem(flatModel.items.size + 5)
     }
 
     fun sendCloud() {
@@ -709,19 +730,20 @@ private fun ChatPageContent(
                                 }
                             }
                         }
-                        if (cloud.active || cloud.status == "preparing" || cloud.error.isNotBlank()) {
+                        if (cloud.showingReply || cloud.status == "preparing" || cloud.error.isNotBlank()) {
                             Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.secondaryContainer) {
                                 Row(
                                     Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
                                     verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
                                 ) {
                                     Text(
-                                        cloud.error.ifBlank {
-                                            when (cloud.status) {
-                                                "preparing" -> "正在同步，请等云端确认"
-                                                "waiting" -> "云端等待工具确认"
-                                                else -> "云端执行中，可离线"
-                                            }
+                                        when {
+                                            cloud.syncError.isNotBlank() -> cloud.syncError
+                                            cloud.awaitingSync -> "正在同步最终回复"
+                                            cloud.error.isNotBlank() -> cloud.error
+                                            cloud.status == "preparing" -> "正在同步，请等云端确认"
+                                            cloud.status == "waiting" -> "云端等待工具确认"
+                                            else -> "云端执行中，可离线"
                                         },
                                         modifier = Modifier.weight(1f),
                                         style = MaterialTheme.typography.labelLarge,
@@ -730,7 +752,10 @@ private fun ChatPageContent(
                                     )
                                     if (cloud.active) {
                                         TextButton(onClick = { vm.cloud.action(true) }) { Text("停止") }
-                                    } else if (cloud.status != "preparing") {
+                                    } else if (cloud.syncError.isNotBlank()) {
+                                        TextButton(onClick = vm.cloud::retrySync) { Text("重试同步") }
+                                        TextButton(onClick = vm.cloud::dismiss) { Text("关闭") }
+                                    } else if (!cloud.awaitingSync && cloud.status != "preparing") {
                                         if (cloud.status == "uncertain") {
                                             TextButton(onClick = vm.cloud::start) { Text("重试") }
                                         }
@@ -813,7 +838,7 @@ private fun ChatPageContent(
                 previewListState = previewListState,
                 selectionState = selectionState,
                 scrollAnchor = chatScrollAnchor,
-                loading = loadingJob != null || cloud.active,
+                loading = loadingJob != null || cloud.showingReply,
                 compressing = sessionActivity == SessionActivity.Compressing,
                 processingStatus = processingStatus,
                 previewMode = previewMode,
@@ -832,8 +857,8 @@ private fun ChatPageContent(
                 onDismissError = onDismissError,
                 onClearAllErrors = onClearAllErrors,
                 onRegenerate = {
-                    chatScrollAnchor.anchorTurnOf(conversation.messageNodes, it.id)
                     if (!vm.cloud.busy) {
+                        chatScrollAnchor.anchorTurnOf(conversation.messageNodes, it.id)
                         if (cloudEnabled && it.id == conversation.messageNodes.lastOrNull()?.currentMessage?.id) {
                             regenerate = it
                         } else {
@@ -859,7 +884,7 @@ private fun ChatPageContent(
                     }
                 },
                 onUpdateMessage = { newNode ->
-                    vm.selectMessageNode(newNode.id, newNode.selectIndex)
+                    if (!vm.cloud.busy) vm.selectMessageNode(newNode.id, newNode.selectIndex)
                 },
                 onClickSuggestion = { suggestion ->
                     inputState.exitEditing()

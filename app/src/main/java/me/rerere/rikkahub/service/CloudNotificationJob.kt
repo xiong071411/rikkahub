@@ -15,6 +15,7 @@ import me.rerere.rikkahub.AppScope
 import me.rerere.rikkahub.CHAT_COMPLETED_NOTIFICATION_CHANNEL_ID
 import me.rerere.rikkahub.conversationIntent
 import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.data.sync.engine.CloudRequestRejected
 import me.rerere.rikkahub.data.sync.engine.IncrementalSyncEngine
 import me.rerere.rikkahub.utils.sendNotification
 import org.koin.android.ext.android.get
@@ -23,10 +24,11 @@ import kotlin.uuid.Uuid
 // 没有推送通道时交给系统调度，仅有未完成的任务才检查，断网和待机时允许延迟。
 class CloudNotificationJob : JobService() {
     companion object {
-        fun schedule(context: Context, id: Uuid, task: String) {
+        fun schedule(context: Context, id: Uuid, task: String, notifiedTool: String = "") {
             val args = PersistableBundle().apply {
                 putString("id", id.toString())
                 putString("task", task)
+                putString("notifiedTool", notifiedTool)
             }
             val info = JobInfo.Builder(id.hashCode(), ComponentName(context, CloudNotificationJob::class.java))
                 .setExtras(args)
@@ -44,6 +46,7 @@ class CloudNotificationJob : JobService() {
         val id = Uuid.parse(params.extras.getString("id") ?: return false)
         val jobId = params.extras.getString("task") ?: return false
         checks[params.jobId] = get<AppScope>().launch {
+            var notifiedTool: String? = null
             val retry = try {
                 val settings = get<SettingsStore>().awaitLoaded()
                 if (!settings.syncServerConfig.isSyncEndpointConfigured ||
@@ -56,8 +59,11 @@ class CloudNotificationJob : JobService() {
                     if (turn.jobId != jobId) {
                         false
                     } else {
-                        if (!turn.active || turn.status == "waiting") {
+                        val pending = turn.pendingToolId.ifBlank { "waiting" }
+                        val newApproval = turn.status == "waiting" && params.extras.getString("notifiedTool") != pending
+                        if (!turn.active || newApproval) {
                             if (!turn.active) engine.startBackgroundSync()
+                            if (newApproval) notifiedTool = pending
                             sendNotification(CHAT_COMPLETED_NOTIFICATION_CHANNEL_ID, params.jobId) {
                                 title = when (turn.status) {
                                     "done" -> "云端回复已完成"
@@ -73,16 +79,20 @@ class CloudNotificationJob : JobService() {
                                 )
                             }
                         }
-                        turn.status == "running"
+                        turn.active && !newApproval
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
+            } catch (_: CloudRequestRejected) {
+                false
             } catch (_: Exception) {
                 true
             }
             checks.remove(params.jobId)
             jobFinished(params, retry)
+            // 可能在网页或另一台设备上审批。只提醒同一次审批一次，仍按系统退避检查最终结果。
+            notifiedTool?.let { schedule(this@CloudNotificationJob, id, jobId, it) }
         }
         return true
     }

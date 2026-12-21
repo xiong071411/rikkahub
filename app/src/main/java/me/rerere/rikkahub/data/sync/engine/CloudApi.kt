@@ -4,6 +4,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -31,12 +32,20 @@ data class CloudTurn(
     val seq: Long = 0,
     val nodeId: Uuid? = null,
     val messageId: Uuid? = null,
+    val sourceId: Uuid? = null,
+    val pendingToolId: String = "",
     val parts: List<UIMessagePart> = emptyList(),
     val warnings: List<String> = emptyList(),
     val error: String = "",
+    @Transient val awaitingSync: Boolean = false,
+    @Transient val syncError: String = "",
 ) {
     val active get() = status == "running" || status == "waiting"
+    val showingReply get() = active || awaitingSync
+    val terminal get() = status == "done" || status == "failed" || status == "stopped" || status == "interrupted"
 }
+
+internal class CloudRequestRejected(message: String) : IOException(message)
 
 internal class CloudApi(
     client: OkHttpClient,
@@ -75,7 +84,11 @@ internal class CloudApi(
                                     val detail = runCatching {
                                         JsonInstant.parseToJsonElement(data).jsonObject["detail"]?.jsonPrimitive?.content
                                     }.getOrNull()
-                                    error(detail ?: "云端请求失败 HTTP " + it.code)
+                                    val message = detail ?: "云端请求失败 HTTP " + it.code
+                                    if (it.code in 400..499 && it.code != 408 && it.code != 429) {
+                                        throw CloudRequestRejected(message)
+                                    }
+                                    throw IOException(message)
                                 }
                                 cont.resume(JsonInstant.decodeFromString<CloudTurn>(data))
                             }

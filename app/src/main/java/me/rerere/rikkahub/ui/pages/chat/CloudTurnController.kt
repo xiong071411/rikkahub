@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
@@ -18,26 +19,60 @@ import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.getChatModelOf
 import me.rerere.rikkahub.data.repository.StudyRepository
+import me.rerere.rikkahub.data.sync.engine.CloudRequestRejected
 import me.rerere.rikkahub.data.sync.engine.CloudTurn
 import me.rerere.rikkahub.data.sync.engine.IncrementalSyncEngine
 import me.rerere.rikkahub.service.ChatService
 import me.rerere.rikkahub.service.CloudNotificationJob
+import java.time.ZoneId
+import java.util.Locale
 import kotlin.uuid.Uuid
 
-// 云端预览只参与渲染，不能写入待同步队列。最终会话由 Sync V2 经 ChatService 更新。
+internal fun Conversation.hasCloudResult(turn: CloudTurn): Boolean {
+    val last = messageNodes.lastOrNull() ?: return false
+    return last.id == turn.nodeId && last.messages.any { it.id == turn.messageId && it.finishedAt != null }
+}
+
+// 续写会新增节点，重新生成会新增分支。只有来源仍是末条或已经收到了对应占位时才合成预览。
+internal fun Conversation.expectsCloudReply(turn: CloudTurn): Boolean {
+    val last = messageNodes.lastOrNull() ?: return false
+    val selected = last.messages.getOrNull(last.selectIndex) ?: return false
+    if (last.id == turn.nodeId) {
+        val target = last.messages.firstOrNull { it.id == turn.messageId }
+        if (target != null) return target.finishedAt == null && selected.id == target.id
+        return turn.sourceId == null || selected.id == turn.sourceId
+    }
+    return if (turn.sourceId != null) selected.id == turn.sourceId else last.role == MessageRole.USER
+}
+
+internal fun CloudTurn.waitForSyncedReply(previous: CloudTurn): CloudTurn {
+    val same = jobId.isNotBlank() && jobId == previous.jobId &&
+        nodeId == previous.nodeId && messageId == previous.messageId
+    return copy(
+        parts = if (same && parts.isEmpty()) previous.parts else parts,
+        sourceId = sourceId ?: previous.sourceId?.takeIf { same },
+        awaitingSync = true,
+        syncError = "",
+    )
+}
+
+// 云端预览只参与渲染，不能写入待同步队列。同步先于完成通知抵达时，正式回复始终优先。
 fun Conversation.withCloudPreview(turn: CloudTurn): Conversation {
     val nodeId = turn.nodeId ?: return this
     val messageId = turn.messageId ?: return this
-    if (!turn.active || turn.parts.isEmpty()) return this
-    val preview = UIMessage(id = messageId, role = MessageRole.ASSISTANT, parts = turn.parts)
-    val last = messageNodes.lastOrNull() ?: return this
-    val nodes = when {
-        last.id == nodeId -> messageNodes.dropLast(1) + last.copy(
-            messages = last.messages.filterNot { it.id == messageId } + preview,
-            selectIndex = last.messages.count { it.id != messageId },
-        )
-        last.role == MessageRole.USER -> messageNodes + MessageNode(id = nodeId, messages = listOf(preview))
-        else -> return this
+    if (!turn.showingReply || turn.parts.isEmpty() || !expectsCloudReply(turn)) return this
+    val last = messageNodes.last()
+    val existing = last.messages.firstOrNull { it.id == messageId }
+    val preview = existing?.copy(parts = turn.parts)
+        ?: UIMessage(id = messageId, role = MessageRole.ASSISTANT, parts = turn.parts)
+    val nodes = if (last.id == nodeId) {
+        val index = last.messages.indexOfFirst { it.id == messageId }
+        val messages = if (index < 0) last.messages + preview else last.messages.toMutableList().apply {
+            set(index, preview)
+        }
+        messageNodes.dropLast(1) + last.copy(messages = messages, selectIndex = if (index < 0) messages.lastIndex else index)
+    } else {
+        messageNodes + MessageNode(id = nodeId, messages = listOf(preview))
     }
     return copy(messageNodes = nodes)
 }
@@ -56,7 +91,18 @@ class CloudTurnController(
     val turn = state.asStateFlow()
     private var pending: JsonObject? = null
     private val refresh = MutableStateFlow(0)
-    val busy get() = state.value.active || state.value.status in setOf("preparing", "confirm", "uncertain")
+    val busy get() = state.value.showingReply || state.value.status in setOf("preparing", "confirm", "uncertain")
+
+    // 必须等界面已经拿到同一条正式消息才释放预览。数据库写完和 UI 流更新可能在不同帧。
+    fun resultVisible(shown: CloudTurn) {
+        if (shown.awaitingSync && state.value === shown) {
+            state.value = shown.copy(awaitingSync = false, parts = emptyList(), syncError = "")
+        }
+    }
+
+    fun retrySync() {
+        refresh.value++
+    }
 
     fun dismiss() {
         pending = null
@@ -99,6 +145,8 @@ class CloudTurnController(
                     put("baseRevision", rev)
                     put("mode", mode)
                     put("studyRef", hasStudyRef)
+                    put("locale", Locale.getDefault().toLanguageTag())
+                    put("timeZone", ZoneId.systemDefault().id)
                 }
                 start()
             } catch (e: CancellationException) {
@@ -127,15 +175,26 @@ class CloudTurnController(
                 }
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: CloudRequestRejected) {
+                // 明确拒绝时重放旧修订没有意义。重新拉取也能发现其他设备已经开始的任务。
+                pending = null
+                state.value = CloudTurn(status = "error", error = e.message ?: "云端拒绝了请求")
+                engine.startBackgroundSync()
+                refresh.value++
             } catch (e: Exception) {
-                state.value = CloudTurn(status = "uncertain", error = e.message ?: "未收到服务器确认")
+                state.value = CloudTurn(
+                    jobId = request.getValue("jobId").jsonPrimitive.content,
+                    status = "uncertain",
+                    error = e.message ?: "未收到服务器确认",
+                )
+                refresh.value++
             }
         }
     }
 
     fun action(stop: Boolean, callId: String = "", approved: Boolean = false, reason: String = "", answer: String? = null) {
         val job = state.value.jobId
-        if (job.isBlank()) return
+        if (job.isBlank() || !state.value.active) return
         scope.launch {
             try {
                 api.request(id, if (stop) "/stop" else "/approval", buildJsonObject {
@@ -145,13 +204,56 @@ class CloudTurnController(
                     put("reason", reason)
                     if (answer != null) put("answer", answer)
                 })
-                if (!stop) CloudNotificationJob.schedule(app, id, job)
+                if (!stop && state.value.jobId == job) CloudNotificationJob.schedule(app, id, job)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                state.value = state.value.copy(error = e.message ?: "操作失败")
+                if (state.value.jobId == job) state.value = state.value.copy(error = e.message ?: "操作失败")
             }
             refresh.value++
+        }
+    }
+
+    private suspend fun finish(before: CloudTurn, next: CloudTurn) {
+        if (!next.terminal) {
+            if (before.showingReply) {
+                state.value = CloudTurn(status = "error", error = "云端任务已不存在，请检查同步状态")
+                engine.startBackgroundSync()
+            }
+            return
+        }
+        val flow = chat.getConversationFlow(id)
+        val same = before.jobId == next.jobId && before.jobId.isNotBlank()
+        val current = flow.value
+        val completed = current.hasCloudResult(next)
+        if (completed && same && before.showingReply) {
+            state.value = next.waitForSyncedReply(before)
+            return
+        }
+        if (completed || !current.expectsCloudReply(next) || next.messageId == null) {
+            if (before.showingReply || same || (completed && next.error.isNotBlank())) state.value = next
+            return
+        }
+
+        state.value = next.waitForSyncedReply(before)
+        val waiting = state.value
+        try {
+            // 正在运行的同步可能在回复完成前已固定拉取上界，检查消息本身再决定是否补拉。
+            repeat(2) {
+                engine.awaitBackgroundSync()
+                if (state.value !== waiting || flow.value.hasCloudResult(next)) return
+                if (!flow.value.expectsCloudReply(next)) {
+                    state.value = next
+                    return
+                }
+            }
+            error("未收到最终回复，请检查同步冲突")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (state.value === waiting) {
+                state.value = waiting.copy(syncError = "回复同步失败，" + (e.message ?: "请重试"))
+            }
         }
     }
 
@@ -163,18 +265,20 @@ class CloudTurnController(
             while (true) {
                 try {
                     val before = state.value
-                    if (before.status in setOf("preparing", "confirm")) break
+                    if (before.status == "preparing" || before.status == "confirm") break
+                    if (before.awaitingSync) {
+                        finish(before, before.copy(awaitingSync = false, syncError = "", parts = emptyList()))
+                        break
+                    }
                     val next = api.request(id, after)
                     if (state.value !== before) break
+                    if (before.status == "uncertain") {
+                        if (next.jobId != before.jobId) break
+                        pending = null
+                        if (next.active) CloudNotificationJob.schedule(app, id, next.jobId)
+                    }
                     if (!next.active) {
-                        val node = chat.getConversationFlow(id).value.messageNodes.lastOrNull()
-                        val latest = node != null && node.id == next.nodeId
-                        if (before.active || (latest && next.status in setOf("failed", "interrupted"))) {
-                            state.value = next
-                        }
-                        if (before.active || (latest && node?.currentMessage?.finishedAt == null)) {
-                            engine.startBackgroundSync()
-                        }
+                        finish(before, next)
                         break
                     }
                     state.value = next
@@ -183,6 +287,9 @@ class CloudTurnController(
                     delay(350)
                 } catch (e: CancellationException) {
                     throw e
+                } catch (e: CloudRequestRejected) {
+                    if (state.value.active) state.value = CloudTurn(status = "error", error = e.message.orEmpty())
+                    break
                 } catch (e: Exception) {
                     if (!state.value.active) break
                     state.value = state.value.copy(error = "正在重连云端")

@@ -44,6 +44,89 @@ class ChatFlatListModelTest {
         assertEquals(2, newQuestion.withCloudPreview(job).messageNodes.size)
     }
 
+    @Test
+    fun cloudCompletionKeepsChunkKeysUntilMatchingSavedReplyIsReady() {
+        val nodes = buildChunkedConversationNodes()
+        val message = nodes.last().currentMessage
+        val saved = Conversation(assistantId = Uuid.random(), messageNodes = nodes)
+        val placeholder = saved.copy(messageNodes = nodes.dropLast(1) +
+            nodes.last().copy(messages = listOf(message.copy(parts = emptyList()))))
+        val active = CloudTurn(
+            jobId = "job-1",
+            status = "running",
+            nodeId = nodes.last().id,
+            messageId = message.id,
+            sourceId = nodes.first().currentMessage.id,
+            parts = message.parts,
+        )
+        val finished = saved.copy(messageNodes = nodes.dropLast(1) +
+            nodes.last().copy(messages = listOf(message.copy(finishedAt = message.createdAt))))
+        val assistant = Assistant(enableMessageBlocks = true)
+        fun keys(turn: CloudTurn) = ChatFlatListModel.build(
+            nodes = placeholder.withCloudPreview(turn).messageNodes,
+            assistant = assistant,
+            loading = turn.showingReply,
+            compressing = false,
+        ).items.map { it.key }
+        val previewKeys = keys(active)
+        assertTrue(previewKeys.size > 5)
+        for (status in listOf("done", "stopped", "interrupted", "failed")) {
+            val done = active.copy(status = status, parts = emptyList())
+            val waiting = done.waitForSyncedReply(active)
+            assertEquals(previewKeys, keys(waiting))
+            assertEquals(previewKeys, keys(waiting.copy(syncError = "offline")))
+            assertFalse(placeholder.hasCloudResult(waiting))
+            assertTrue(finished.hasCloudResult(waiting))
+            assertSame(finished, finished.withCloudPreview(waiting))
+            assertSame(finished, finished.withCloudPreview(active))
+            assertTrue(done.copy(jobId = "job-2").waitForSyncedReply(active).parts.isEmpty())
+            assertTrue(done.copy(messageId = Uuid.random()).waitForSyncedReply(active).parts.isEmpty())
+        }
+        assertTrue(placeholder.currentMessages.last().parts.isEmpty())
+    }
+
+    @Test
+    fun cloudContinuationPreviewsOnlyOnMatchingSourceAndPreservesChosenBranch() {
+        val nodes = buildChunkedConversationNodes()
+        val saved = Conversation(assistantId = Uuid.random(), messageNodes = nodes)
+        val continuation = CloudTurn(
+            jobId = "job",
+            status = "waiting",
+            sourceId = nodes.last().currentMessage.id,
+            nodeId = Uuid.random(),
+            messageId = Uuid.random(),
+            parts = listOf(UIMessagePart.Text("待审批")),
+        )
+        assertEquals(3, saved.withCloudPreview(continuation).messageNodes.size)
+        assertSame(saved, saved.withCloudPreview(continuation.copy(sourceId = Uuid.random())))
+        val regen = continuation.copy(nodeId = nodes.last().id)
+        val other = UIMessage.assistant("另一个分支")
+        val branch = nodes.last().copy(messages = listOf(
+            UIMessage.assistant("占位").copy(id = requireNotNull(regen.messageId)), other,
+        ))
+        val branched = saved.copy(messageNodes = nodes.dropLast(1) + branch)
+        val visible = branched.withCloudPreview(regen).messageNodes.last()
+        assertEquals(0, visible.selectIndex)
+        assertSame(other, visible.messages.last())
+        val switched = saved.copy(messageNodes = nodes.dropLast(1) + branch.copy(selectIndex = 1))
+        assertSame(switched, switched.withCloudPreview(regen))
+    }
+
+    @Test
+    fun cloudFollowKeepsBottomButRespectsScrollingAndOneTimeCompletion() {
+        val tracker = CloudScrollFollow()
+        val model = ChatFlatListModel.build(buildChunkedConversationNodes(), Assistant(), true, false)
+        assertFalse(tracker.onRender("job", true, model, true, true))
+        assertFalse(tracker.onRender("job", true, model, true, true))
+        assertFalse(tracker.onRender("job", true, model.copy(), false, true))
+        assertFalse(tracker.onRender("job", true, model.copy(), true, false))
+        assertTrue(tracker.onRender("job", true, model.copy(), true, true))
+        assertTrue(tracker.onRender("job", false, model.copy(), true, true))
+        assertFalse(tracker.onRender("job", false, model.copy(), true, true))
+        assertFalse(tracker.onRender("next", true, model.copy(), true, true))
+        assertFalse(tracker.onRender("next", false, model.copy(), false, true))
+    }
+
     private fun buildChunkedConversationNodes(): List<MessageNode> {
         val userNode = MessageNode(
             id = Uuid.parse("10000000-0000-0000-0000-000000000001"),

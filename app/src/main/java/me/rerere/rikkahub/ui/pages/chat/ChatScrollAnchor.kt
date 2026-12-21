@@ -247,3 +247,23 @@ private fun LazyListLayoutInfo.lastNodeMinHeight(
     }
     return (neededHeight - otherHeight).coerceAtLeast(0)
 }
+
+// 在新内容测量之前记录上一次布局是否停在底部。末段一次到达很多文字时，
+// 重新测量后再判断会把内容变长误判成用户上滑。只对当前云端回复的内容切换生效。
+internal class CloudScrollFollow {
+    private var previousJob: String? = null
+    private var previousModel: ChatFlatListModel? = null
+
+    fun onRender(
+        jobId: String,
+        showing: Boolean,
+        model: ChatFlatListModel,
+        atBottom: Boolean,
+        allowFollow: Boolean,
+    ): Boolean {
+        val follow = previousJob == jobId && previousModel !== model && atBottom && allowFollow
+        previousJob = jobId.takeIf { showing }
+        previousModel = model.takeIf { showing }
+        return follow
+    }
+}
