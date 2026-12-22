@@ -31,6 +31,7 @@ export interface UIMessage {
   lastUsage?: TokenUsage | null;
   /** 这条消息累计请求了多少次模型 */
   stepCount?: number | null;
+  stepUsages?: (TokenUsage | null)[];
   translation?: string | null;
   isContextCheckpoint?: boolean;
 }

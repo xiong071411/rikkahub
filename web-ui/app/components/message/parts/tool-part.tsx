@@ -61,6 +61,7 @@ const TOOL_NAMES = {
 // 记忆库工具：按文件读写
 const MEMORY_FILE_TOOLS = {
   READ: "memory_read",
+  SEARCH_LEARNING: "search_learning_memory",
   WRITE: "memory_write",
   STR_REPLACE: "memory_str_replace",
   APPEND: "memory_append",
@@ -99,6 +100,7 @@ function getArrayField(data: unknown, key: string): unknown[] {
 }
 
 function getToolIcon(toolName: string, action?: string) {
+  if (toolName === MEMORY_FILE_TOOLS.SEARCH_LEARNING) return BookOpen;
   if (toolName === MEMORY_FILE_TOOLS.READ || toolName === MEMORY_FILE_TOOLS.LIST) return BookOpen;
   if (toolName === MEMORY_FILE_TOOLS.DELETE) return BookX;
   if (
@@ -126,6 +128,7 @@ function getToolIcon(toolName: string, action?: string) {
 function getToolTitle(toolName: string, args: unknown, t: TFunction): string {
   const action = getStringField(args, "action");
 
+  if (toolName === MEMORY_FILE_TOOLS.SEARCH_LEARNING) return "检索学习记忆";
   if (toolName === MEMORY_FILE_TOOLS.READ) return t("tool_part.memory_read");
   if (toolName === MEMORY_FILE_TOOLS.LIST) return t("tool_part.memory_list");
   if (toolName === MEMORY_FILE_TOOLS.DELETE) return t("tool_part.memory_delete");

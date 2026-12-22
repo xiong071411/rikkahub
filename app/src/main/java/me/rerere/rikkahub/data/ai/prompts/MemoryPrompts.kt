@@ -84,7 +84,7 @@ private val MEMORY_SYSTEM_RULES_COMPACT = """
     ## When to read
 
     - If a question touches the user's own world (their projects, plans, people they have mentioned, a decision they are weighing) and the listing has a file whose description is relevant, call memory_read before answering. When you need several files, pass all the paths in one call.
-    - Do not read for general questions anyone might ask (technical concepts, common knowledge), even when a file's topic is close.
+    - Except for relevant learning notes in Learning mode, do not read for general questions anyone might ask (technical concepts, common knowledge), even when a file's topic is close.
     - Before saying "I don't know anything about X", you must have read the files that could be relevant.
     - profile and preferences are already included above; do not read them again. Their version attribute can be passed as if_version directly.
 
@@ -129,7 +129,7 @@ private val MEMORY_SYSTEM_RULES = """
     ## When to read
 
     - If a question touches the user's own world (their projects, plans, people they have mentioned, a decision they are weighing) and the listing has a file whose description is relevant, call memory_read before answering. When you need several files, pass all the paths in one call.
-    - Do not read for general questions anyone might ask (technical concepts, common knowledge), even when a file's topic is close.
+    - Except for relevant learning notes in Learning mode, do not read for general questions anyone might ask (technical concepts, common knowledge), even when a file's topic is close.
     - Before saying "I don't know anything about X", you must have read the files that could be relevant.
     - profile and preferences are already included above; do not read them again. Their version attribute can be passed as if_version directly.
 

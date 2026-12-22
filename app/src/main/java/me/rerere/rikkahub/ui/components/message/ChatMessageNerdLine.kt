@@ -163,6 +163,10 @@ private fun UsageSheet(
                 val total = stats.total
                 if (stats.steps > 1 || stats.lastUsage == null) {
                     if (stats.steps > 1) usageItem(R.string.chat_message_usage_step_count, stats.steps.toString())
+                    item(
+                        headlineContent = { Text("累计用量") },
+                        trailingContent = { UsageValue((total.promptTokens + total.completionTokens).exact()) },
+                    )
                     usageItem(R.string.chat_message_usage_total_input, total.promptTokens.exact())
                     if (total.cachedTokens > 0) usageItem(R.string.chat_message_usage_total_cached, total.cachedTokens.exact())
                     usageItem(R.string.chat_message_usage_total_output, total.completionTokens.exact())

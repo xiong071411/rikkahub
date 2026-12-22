@@ -306,13 +306,16 @@ class SyncCoverageStoreTest {
         val entry = source.snapshot().entries.single { it.key.first == "file_asset" }
         target.apply(entry.key.first, entry.key.second, entry.value)
         assertEquals(entry.value, target.snapshot()[entry.key])
-        local.writeText("edited during download")
+        val originalTime = local.lastModified()
+        local.writeText("new")
+        assertTrue(local.setLastModified(originalTime))
         File(sourceFiles, "sync_blobs").copyRecursively(File(targetFiles, "sync_blobs"), overwrite = true)
         target.materializeResources()
         assertEquals("remote", local.readText())
         val conflict = targetDb.syncV2Dao().getUnresolvedConflicts().single()
         val saved = JsonInstant.decodeFromString<SyncBlobFile>(conflict.localPayload)
-        assertEquals("edited during download", File(targetFiles, saved.blobPath).readText())
+        assertTrue(conflict.title.contains("data.txt"))
+        assertEquals("new", File(targetFiles, saved.blobPath).readText())
     }
 
     @Test

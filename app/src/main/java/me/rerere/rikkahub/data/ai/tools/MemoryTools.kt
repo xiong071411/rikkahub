@@ -1,5 +1,7 @@
 package me.rerere.rikkahub.data.ai.tools
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -64,8 +66,11 @@ internal fun learningMemoryTool(repository: MemoryRepository, owner: String) = T
         }
         val paths = values("path")
         require(paths.size in 1..MAX_READ_PATHS) { "Provide 1–20 learning paths from memory_listing." }
-        val result = searchLearningMemory(repository.getFiles(owner), paths, values("topics"))
-        listOf(UIMessagePart.Text(result.toString()))
+        val files = repository.getFiles(owner)
+        withContext(Dispatchers.Default) {
+            val result = searchLearningMemory(files, paths, values("topics"))
+            listOf(UIMessagePart.Text(result.toString()))
+        }
     },
 )
 

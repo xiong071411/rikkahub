@@ -134,13 +134,14 @@ function getDurationMs(createdAt: string, finishedAt?: string | null): number | 
   return end - start;
 }
 
-// 多轮工具调用时 usage 是各步累计值：输入只显示最后一次请求的（即上下文占用），
-// 累计输入放在悬停提示里；输出和速度仍按累计值算
+// 上下文只看末次输入与输出。旧版工具回复缺少分步数据时只显示累计值。
 function getNerdStats(message: MessageDto, usage: TokenUsage, t: TFunction) {
   const { createdAt, finishedAt, generationTimeMs } = message;
-  // 没有 lastUsage 的旧消息退回用累计值
-  const lastUsage = message.lastUsage ?? usage;
-  const steps = message.stepCount ?? 1;
+  const requests = message.stepUsages ?? [];
+  const steps = message.stepCount ?? Math.max(requests.length, 1);
+  const oldToolReply = message.stepCount == null && message.parts.some((part) => part.type === "tool");
+  const lastUsage = message.lastUsage ??
+    (requests.length ? requests.at(-1) : steps > 1 || oldToolReply ? null : usage);
   const stats: Array<{ key: string; icon: React.ReactNode; label: string; title?: string }> = [];
 
   if (steps > 1) {
@@ -151,11 +152,12 @@ function getNerdStats(message: MessageDto, usage: TokenUsage, t: TFunction) {
     });
   }
 
-  stats.push({
-    key: "prompt",
-    icon: <ArrowUp className="size-3" />,
-    label:
-      lastUsage.cachedTokens > 0
+  if (lastUsage) {
+    stats.push({
+      key: "context",
+      icon: <ArrowUp className="size-3" />,
+      label: `末次上下文 ${formatNumber(lastUsage.promptTokens + lastUsage.completionTokens)}`,
+      title: lastUsage.cachedTokens > 0
         ? t("chat_message.prompt_tokens_with_cache", {
             promptTokens: formatNumber(lastUsage.promptTokens),
             cachedTokens: formatNumber(lastUsage.cachedTokens),
@@ -163,11 +165,18 @@ function getNerdStats(message: MessageDto, usage: TokenUsage, t: TFunction) {
         : t("chat_message.prompt_tokens", {
             promptTokens: formatNumber(lastUsage.promptTokens),
           }),
-    title:
-      steps > 1
+    });
+  }
+  if (!lastUsage || steps > 1) {
+    stats.push({
+      key: "total",
+      icon: <ArrowUp className="size-3" />,
+      label: `累计 ${formatNumber(usage.promptTokens + usage.completionTokens)}`,
+      title: lastUsage
         ? t("chat_message.total_prompt_tokens", { value: formatNumber(usage.promptTokens) })
-        : undefined,
-  });
+        : "末次用量未知",
+    });
+  }
 
   stats.push({
     key: "completion",
@@ -514,6 +523,8 @@ const ChatMessageNerdLineRow = React.memo(({
   }
 
   const stats = getNerdStats(message, message.usage, t);
+  const requests = message.stepUsages ?? [];
+  const offset = Math.max(0, (message.stepCount ?? 0) - requests.length);
   if (stats.length === 0) return null;
 
   return (
@@ -529,6 +540,21 @@ const ChatMessageNerdLineRow = React.memo(({
           <span>{item.label}</span>
         </div>
       ))}
+      {requests.length > 0 && requests.length + offset > 1 && (
+        <details className="basis-full text-muted-foreground">
+          <summary className="cursor-pointer">逐次用量</summary>
+          <ol className="mt-1 space-y-1 tabular-nums">
+            {offset > 0 && <li>前 {offset} 次请求未记录明细</li>}
+            {requests.map((request, index) => (
+              <li key={offset + index}>
+                第 {offset + index + 1} 次 · {request
+                  ? `输入 ${formatNumber(request.promptTokens)}（含缓存 ${formatNumber(request.cachedTokens ?? 0)}） · 输出 ${formatNumber(request.completionTokens)}`
+                  : "未上报用量"}
+              </li>
+            ))}
+          </ol>
+        </details>
+      )}
     </div>
   );
 });

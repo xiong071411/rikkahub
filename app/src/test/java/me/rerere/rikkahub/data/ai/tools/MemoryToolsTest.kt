@@ -65,7 +65,7 @@ class MemoryToolsTest {
     @Test
     fun `learning search keeps complete chapters and falls back to original text when uncertain`() = runBlocking {
         val path = "/areas/learning/math.md"
-        val original = "# 共性\n先核对定义域\n## 圆锥曲线\n- 双曲线离心率\n  注意反例\n- 渐近线\n## 数列\n- 等差"
+        val original = "# 共性\n先核对定义域\n## 圆锥曲线\n- 双曲线离心率\n  注意反例\n- 渐近线\n## 数列\n- 等差\n## 立体几何\n- 线面角"
         call(MemoryToolNames.WRITE) {
             put("path", path)
             put("content", original)
@@ -85,7 +85,7 @@ class MemoryToolsTest {
         val chapter = matched.getValue("files").jsonArray.single().jsonObject
         assertEquals(original.substringBefore("## 数列"), chapter.string("content"))
         assertFalse(chapter.containsKey("version"))
-        for (topics in listOf(listOf("双曲线", "未知概念"), listOf("整卷复习"), emptyList())) {
+        for (topics in listOf(listOf("双曲线", "未知概念"), listOf("双曲线", "等差"), listOf("整卷复习"), emptyList())) {
             val result = find(*topics.toTypedArray())
             assertEquals("full", result.string("mode"))
             assertEquals(original, result.getValue("files").jsonArray.single().jsonObject.string("content"))

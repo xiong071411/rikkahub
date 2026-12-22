@@ -367,12 +367,13 @@ class SyncCoverageStore(
         relativePath: String,
         diskCache: Map<String, SyncLocalFastCache.CachedFileEntry>? = null,
         pendingCacheWrites: MutableList<SyncLocalFastCache.CachedFileEntry>? = null,
+        verifySource: Boolean = false,
     ): SyncBlobFile {
         val cacheKey = runCatching { source.relativeTo(filesDir).invariantSeparatorsPath }
             .getOrDefault(source.absolutePath)
         val sourceLength = source.length()
         val sourceModified = source.lastModified()
-        fingerprints[cacheKey]?.let { cached ->
+        fingerprints[cacheKey]?.takeUnless { verifySource }?.let { cached ->
             if (cached.length == sourceLength && cached.modified == sourceModified &&
                 File(filesDir, cached.file.blobPath).let {
                     it.isFile && it.length() == cached.length &&
@@ -382,7 +383,7 @@ class SyncCoverageStore(
             }
         }
         val persisted = diskCache?.get(cacheKey) ?: fastCache.getFileCache(cacheKey)
-        if (persisted != null && persisted.blobPath.isNotEmpty() &&
+        if (!verifySource && persisted != null && persisted.blobPath.isNotEmpty() &&
             persisted.size == sourceLength && persisted.modified == sourceModified) {
             val blobFile = File(filesDir, persisted.blobPath)
             if (blobFile.isFile && blobFile.length() == sourceLength &&
@@ -602,10 +603,10 @@ class SyncCoverageStore(
         }
     }
 
-    private fun currentResource(type: String, payload: String): String? = if (type == "file_asset") {
+    private fun currentResource(type: String, payload: String, verifySource: Boolean = false): String? = if (type == "file_asset") {
         val value = json.decodeFromString<SyncBlobFile>(payload).validate()
         val target = confined(value.path)
-        if (target.isFile) json.encodeToString(blob(target, value.path)) else null
+        if (target.isFile) json.encodeToString(blob(target, value.path, verifySource = verifySource)) else null
     } else {
         val value = json.decodeFromString<SkillBundleSyncPayload>(payload).validate()
         val target = confined("skills/${value.directory}")
@@ -662,7 +663,8 @@ class SyncCoverageStore(
 
     private suspend fun protectEditsDuringDownload(resource: SyncResourceEntity) {
         if (resource.materializedHash.isNotEmpty()) return
-        val local = currentResource(resource.entityType, resource.payload)
+        // 已确认内容与云端不同，不能因本地编辑刚好同长度、同修改时间而复用旧指纹。
+        val local = currentResource(resource.entityType, resource.payload, verifySource = true)
         val hash = local?.let { CanonicalSyncHash.computeSemanticHash(resource.entityType, it) }.orEmpty()
         if (hash == resource.localHash ||
             hash == CanonicalSyncHash.computeSemanticHash(resource.entityType, resource.payload)
