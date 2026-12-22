@@ -23,6 +23,7 @@ import me.rerere.rikkahub.data.repository.memoryId
 import java.time.Instant
 
 object MemoryToolNames {
+    const val SEARCH_LEARNING = "search_learning_memory"
     const val READ = "memory_read"
     const val WRITE = "memory_write"
     const val STR_REPLACE = "memory_str_replace"
@@ -33,6 +34,40 @@ object MemoryToolNames {
     /** 会改动记忆库的工具 */
     val WRITES = setOf(WRITE, STR_REPLACE, APPEND, DELETE)
 }
+
+internal fun learningMemoryTool(repository: MemoryRepository, owner: String) = Tool(
+    name = MemoryToolNames.SEARCH_LEARNING,
+    description = "Read complete matching learning chapters for one focused question. " +
+        "Returns full files when uncertain. For exams, review or edits use memory_read directly.",
+    parameters = {
+        InputSchema.Obj(
+            properties = buildJsonObject {
+                for (key in listOf("path", "topics")) {
+                    put(key, buildJsonObject {
+                        put("type", "array")
+                        put("items", buildJsonObject { put("type", "string") })
+                        put("minItems", 1)
+                        if (key == "path") put("maxItems", MAX_READ_PATHS)
+                        put("description", if (key == "path") "Relevant /areas/learning/ paths from memory_listing"
+                        else "All relevant concepts, including prerequisites, in the notes' language")
+                    })
+                }
+            },
+            required = listOf("path", "topics"),
+        )
+    },
+    execute = { args ->
+        fun values(key: String): List<String> = when (val input = args.jsonObject[key]) {
+            is JsonArray -> input.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+            is JsonPrimitive -> listOfNotNull(input.contentOrNull)
+            else -> emptyList()
+        }
+        val paths = values("path")
+        require(paths.size in 1..MAX_READ_PATHS) { "Provide 1–20 learning paths from memory_listing." }
+        val result = searchLearningMemory(repository.getFiles(owner), paths, values("topics"))
+        listOf(UIMessagePart.Text(result.toString()))
+    },
+)
 
 private const val MAX_READ_PATHS = 20
 private const val MAX_CROSS_LIST_RESULTS = 100

@@ -369,6 +369,7 @@ class ChatRequestFactory(
                             files = turn.memories,
                             learningMode = assistant.learningMemoryMode,
                             compactPrompt = assistant.useCompactMemoryPrompt,
+                            learningSearch = turn.settings.learningMemorySearch,
                         )
                     )
                 }

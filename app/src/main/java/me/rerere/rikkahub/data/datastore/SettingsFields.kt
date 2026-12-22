@@ -112,6 +112,21 @@ internal val SETTINGS_FIELDS: List<SettingsField<*, *>> = with(SettingsStore) {
             encode = { it?.toString() },
             decode = { Uuid.parse(it) },
         ),
+        SettingsField(
+            MEMORY_MERGE_MODEL,
+            Settings::memoryMergeModelId,
+            { copy(memoryMergeModelId = it) },
+            encode = { it?.toString() },
+            decode = { Uuid.parse(it) },
+        ),
+        SettingsField(
+            MEMORY_MERGE_FALLBACK_MODEL,
+            Settings::memoryMergeFallbackModelId,
+            { copy(memoryMergeFallbackModelId = it) },
+            encode = { it?.toString() },
+            decode = { Uuid.parse(it) },
+        ),
+        plain(LEARNING_MEMORY_SEARCH, Settings::learningMemorySearch) { copy(learningMemorySearch = it) },
         reasoningLevel(MEMORY_MODEL_REASONING_LEVEL, Settings::memoryModelReasoningLevel) {
             copy(memoryModelReasoningLevel = it)
         },

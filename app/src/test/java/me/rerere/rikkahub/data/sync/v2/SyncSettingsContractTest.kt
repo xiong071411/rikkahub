@@ -43,6 +43,7 @@ class SyncSettingsContractTest {
                 enableChemicalStructureRendering = true,
             ),
             fastModelReasoningLevel = ReasoningLevel.HIGH,
+            memoryMergeModelId = Uuid.random(), memoryMergeFallbackModelId = Uuid.random(), learningMemorySearch = false,
             memoryModelId = Uuid.random(), memoryModelReasoningLevel = ReasoningLevel.HIGH,
             serverMemoryConsolidation = false,
             imageGenerationModelId = Uuid.random(), translateModeId = Uuid.random(), translateThinkingBudget = 2048,

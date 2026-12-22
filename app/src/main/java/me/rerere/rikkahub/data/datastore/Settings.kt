@@ -42,6 +42,9 @@ data class Settings(
     val fastModelReasoningLevel: ReasoningLevel = ReasoningLevel.AUTO,
     // 记忆整理用的模型，没设置时用快速模型
     val memoryModelId: Uuid? = null,
+    val memoryMergeModelId: Uuid? = null,
+    val memoryMergeFallbackModelId: Uuid? = null,
+    val learningMemorySearch: Boolean = true,
     val memoryModelReasoningLevel: ReasoningLevel = ReasoningLevel.AUTO,
     // 开启自动云同步时，由自建服务端统一单点整理记忆，避免多端并发改写记忆冲突
     val serverMemoryConsolidation: Boolean = true,

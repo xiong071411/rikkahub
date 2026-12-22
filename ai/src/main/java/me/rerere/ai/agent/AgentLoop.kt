@@ -111,7 +111,10 @@ internal class AgentLoop(
             (part as? UIMessagePart.Tool)?.metadataAs<ToolStepMetadata>()?.stepIndex
         }.maxOrNull() ?: 0
         val stepIndex = maxOf(generated.stepCount ?: ((base.stepCount ?: 0) + 1), maxExistingToolStep + 1)
-        val tagged = generated.tagNewToolStep(newPartsFrom = base.parts.size, stepIndex = stepIndex)
+        // 仅在请求结束时追加明细，流式预览和失败重试不复制或重复记账。
+        val tagged = generated.tagNewToolStep(newPartsFrom = base.parts.size, stepIndex = stepIndex).copy(
+            stepUsages = base.stepUsages + generated.lastUsage,
+        )
         update(hooks.finishStep(tagged, newPartsFrom = base.parts.size).copy(finishedAt = now()))
     }
 
@@ -258,8 +261,8 @@ private fun errorOutput(error: String): List<UIMessagePart> =
 private fun UIMessage.withStepStats(stepBase: UIMessage, stepTime: Duration): UIMessage = copy(
     usage = stepBase.usage.sum(usage),
     generationTimeMs = (stepBase.generationTimeMs ?: 0L) + stepTime.inWholeMilliseconds,
-    // 上下文占用只看最后一次请求，usage 是多步累计值；本步没返回 usage 时沿用之前步骤的
-    lastUsage = usage ?: stepBase.lastUsage,
+    // 末步没上报时不把前一步或累计值当作本轮上下文。
+    lastUsage = usage,
     stepCount = (stepBase.stepCount ?: 0) + 1,
 )
 

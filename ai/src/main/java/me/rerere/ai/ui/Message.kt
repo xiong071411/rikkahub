@@ -3,6 +3,8 @@ package me.rerere.ai.ui
 import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
 import me.rerere.ai.core.MessageRole
@@ -39,6 +41,10 @@ data class UIMessage(
     // 请求期间生成的内部消息；该标记仅在内存中使用
     @Transient
     val isSynthetic: Boolean = false,
+    // 按请求保存，未上报的步骤保留空位。空列表不写入旧消息，避免无关的同步差异。
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val stepUsages: List<TokenUsage?> = emptyList(),
 ) {
     fun summaryAsText(maxLength: Int = Int.MAX_VALUE): String {
         val text = "[${role.name}]: " + parts.joinToString(separator = "\n") { part ->
@@ -91,9 +97,14 @@ data class UIMessage(
     /**
      * 最后一次请求的 usage
      *
-     * 没有 [lastUsage] 的旧消息退回用 [usage]：多步消息的 usage 是累计值，会比实际偏大。
+     * 老版云端工具消息只有累计值，不能据此触发上下文压缩或推测最后一步的用量。
      */
-    fun lastRequestUsage(): TokenUsage? = lastUsage ?: usage
+    fun lastRequestUsage(): TokenUsage? = when {
+        lastUsage != null -> lastUsage
+        stepUsages.isNotEmpty() -> stepUsages.last()
+        (stepCount ?: 0) > 1 || (stepCount == null && parts.any { it is UIMessagePart.Tool }) -> null
+        else -> usage
+    }
 
     /** 最后一次请求结束时的上下文占用（prompt + completion） */
     fun contextTokens(): Int? = lastRequestUsage()?.let { it.promptTokens + it.completionTokens }

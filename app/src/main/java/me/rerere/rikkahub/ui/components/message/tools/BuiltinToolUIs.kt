@@ -99,7 +99,7 @@ import java.time.format.DateTimeFormatter
  */
 class MemoryFileToolUI(override val toolName: String) : ToolUIRenderer {
     override fun icon(context: ToolUIContext): ImageVector = when (toolName) {
-        MemoryToolNames.READ, MemoryToolNames.LIST -> HugeIcons.Book02
+        MemoryToolNames.READ, MemoryToolNames.SEARCH_LEARNING, MemoryToolNames.LIST -> HugeIcons.Book02
         MemoryToolNames.DELETE -> HugeIcons.Eraser
         else -> HugeIcons.QuillWrite01
     }
@@ -185,6 +185,7 @@ class MemoryFileToolUI(override val toolName: String) : ToolUIRenderer {
 
         val all = listOf(
             MemoryToolNames.READ,
+            MemoryToolNames.SEARCH_LEARNING,
             MemoryToolNames.WRITE,
             MemoryToolNames.STR_REPLACE,
             MemoryToolNames.APPEND,
@@ -197,6 +198,7 @@ class MemoryFileToolUI(override val toolName: String) : ToolUIRenderer {
 /** 记忆库工具的标题, 聊天消息与导出图片共用; 不是记忆库工具时返回 null */
 @Composable
 internal fun memoryToolTitle(toolName: String, arguments: JsonElement?): String? = when (toolName) {
+    MemoryToolNames.SEARCH_LEARNING -> "检索学习记忆"
     MemoryToolNames.READ -> stringResource(R.string.chat_message_tool_read_memory)
     MemoryToolNames.LIST -> stringResource(R.string.chat_message_tool_list_memory)
     MemoryToolNames.WRITE -> if (arguments.getStringContent("if_version") == MemoryRepository.NEW_FILE_VERSION) {

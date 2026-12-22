@@ -483,6 +483,8 @@ class AgentLoopTest {
         assertEquals(30, message.usage?.completionTokens)
         assertEquals(TokenUsage(promptTokens = 150, completionTokens = 20, totalTokens = 170), message.lastUsage)
         assertEquals(2, message.stepCount)
+        assertEquals(listOf(110, 170), message.stepUsages.map { it?.totalTokens })
+        assertEquals(170, message.contextTokens())
         assertNotNull(message.generationTimeMs)
     }
 
@@ -534,6 +536,21 @@ class AgentLoopTest {
 
         assertTrue(error is IllegalArgumentException)
         assertEquals(1, provider.requests.size)
+    }
+
+    @Test
+    fun `missing final usage never uses an earlier request as context`() = runTest {
+        provider.stream {
+            toolCall("call-1", "search")
+            usage(100, 10)
+            finish()
+        }
+        provider.stream { text("answer"); finish() }
+        val message = runToEnd(request(tools = listOf(tool("search")))).finished().message
+        assertEquals(110, message.usage?.totalTokens)
+        assertEquals(listOf(110, null), message.stepUsages.map { it?.totalTokens })
+        assertNull(message.contextTokens())
+        assertNull(message.copy(stepCount = null, stepUsages = emptyList()).contextTokens())
     }
 
     @Test

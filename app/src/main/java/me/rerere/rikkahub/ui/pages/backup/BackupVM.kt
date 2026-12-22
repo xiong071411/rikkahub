@@ -171,6 +171,10 @@ class BackupVM(
         ).getOrThrow()
     }
 
+    suspend fun dismissConflicts(ids: List<String>) {
+        incrementalSyncEngine.resolveConflictsDismiss(ids, settings.value.syncServerConfig).getOrThrow()
+    }
+
     suspend fun testWebDav() {
         webDavSync.testConnection(settings.value.webDavConfig)
     }

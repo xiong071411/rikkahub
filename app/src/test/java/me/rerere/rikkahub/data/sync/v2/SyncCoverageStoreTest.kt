@@ -253,6 +253,45 @@ class SyncCoverageStoreTest {
     }
 
     @Test
+    fun `fifteen matching foreground downloads do not create background conflicts`() = runBlocking {
+        val (sourceFiles, _, source) = device("source")
+        val (targetFiles, targetDb, target) = device("target")
+        repeat(15) { i ->
+            File(sourceFiles, "upload/$i.jpg").apply { parentFile!!.mkdirs(); writeText("image-$i") }
+        }
+        val entries = source.snapshot().filterKeys { it.first == "file_asset" }
+        assertEquals(15, entries.size)
+        entries.forEach { (k, v) -> target.apply(k.first, k.second, v) }
+        for (dir in listOf("upload", "sync_blobs")) {
+            File(sourceFiles, dir).copyRecursively(File(targetFiles, dir), overwrite = true)
+        }
+        repeat(2) { target.materializeResources() }
+        assertTrue(targetDb.syncV2Dao().getUnresolvedConflicts().isEmpty())
+        entries.keys.forEach { k ->
+            assertTrue(targetDb.syncCoverageDao().resource(k.first, k.second)!!.materializedHash.isNotEmpty())
+        }
+    }
+
+    @Test
+    fun `foreground installation rejects a superseded manifest and reuses a verified blob`() = runBlocking {
+        val (sourceFiles, _, source) = device("source")
+        val (targetFiles, targetDb, target) = device("target")
+        val path = "upload/sample.jpg"
+        for (version in listOf("first", "second version")) {
+            File(sourceFiles, path).apply { parentFile!!.mkdirs(); writeText(version) }
+            val entry = source.snapshot().entries.single { it.key.first == "file_asset" }
+            val previous = target.managedAsset(path)
+            target.apply(entry.key.first, entry.key.second, entry.value)
+            File(sourceFiles, "sync_blobs").copyRecursively(File(targetFiles, "sync_blobs"), overwrite = true)
+            if (previous != null) assertFalse(target.installManagedAsset(previous))
+            assertTrue(target.installManagedAsset(target.managedAsset(path)!!))
+            assertEquals(version, File(targetFiles, path).readText())
+        }
+        target.materializeResources()
+        assertTrue(targetDb.syncV2Dao().getUnresolvedConflicts().isEmpty())
+    }
+
+    @Test
     fun `remote file updates preserve local changes made while blobs are downloading`() = runBlocking {
         val (sourceFiles, _, source) = device("source")
         val (targetFiles, targetDb, target) = device("target")

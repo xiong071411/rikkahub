@@ -5,6 +5,8 @@ import androidx.paging.PagingSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
@@ -974,6 +976,16 @@ class SyncV2EngineTest {
     }
 
     @Test
+    fun `concurrent callers reuse a single verified download`() = runBlocking {
+        val path = "upload/concurrent.jpg"
+        server.files[path] = "photo".toByteArray()
+        val results = List(15) { async { engine.downloadManagedFileOnDemand(defaultConfig, path) } }.awaitAll()
+        assertTrue(results.none { it == OnDemandDownloadResult.NOT_FOUND })
+        assertEquals(1, server.downloads.get())
+        assertEquals("photo", File(filesDir, path).readText())
+    }
+
+    @Test
     fun `on-demand attachment policy defers chat attachments during sync, hydrates on demand, and cleans orphan temps`() = runBlocking {
         val now = System.currentTimeMillis()
         server.files["upload/deferred_photo.png"] = "photo-bytes-123".toByteArray()
@@ -1455,6 +1467,7 @@ private class FakeSyncV2HttpServer(
     val appliedMutations = LinkedHashMap<String, Long>()
     val serverConflicts = LinkedHashMap<String, Pair<String, String>>()
     val ackedConflictIds = LinkedHashSet<String>()
+    val downloads = java.util.concurrent.atomic.AtomicInteger()
     val files = LinkedHashMap<String, ByteArray>()
     val fileUpdatedAt = LinkedHashMap<String, Long>()
 
@@ -1706,6 +1719,7 @@ private class FakeSyncV2HttpServer(
             }
 
             path.startsWith("/api/sync/files/download/") -> {
+                downloads.incrementAndGet()
                 val rel = path.removePrefix("/api/sync/files/download/")
                 val bytes = files[rel] ?: return jsonResponse(req, 404, """{"detail":"not found"}""")
                 Response.Builder()

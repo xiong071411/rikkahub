@@ -151,6 +151,16 @@ fun SyncTab(
         providers = settings.providers,
         type = ModelType.CHAT,
     )
+    val mergeModel = rememberModelListState(
+        modelId = settings.memoryMergeModelId,
+        providers = settings.providers,
+        type = ModelType.CHAT,
+    )
+    val fallbackModel = rememberModelListState(
+        modelId = settings.memoryMergeFallbackModelId,
+        providers = settings.providers,
+        type = ModelType.CHAT,
+    )
     val fastModel = rememberModelListState(
         modelId = settings.fastModelId,
         providers = settings.providers,
@@ -499,18 +509,44 @@ fun SyncTab(
                     },
                 )
             }
-            item(
-                headlineContent = { Text("记忆硬冲突快速融合模型") },
+            formItem(
+                headlineContent = { Text("记忆冲突融合模型") },
                 supportingContent = {
-                    val fastName = fastModel.currentModel?.displayName ?: memoryModel.currentModel?.displayName
-                    Text(
-                        if (!fastName.isNullOrBlank()) {
-                            "当前使用：$fastName（不同段落零开销自动合并；同一行硬冲突时自动调用该模型融合，失败保留双副本）"
-                        } else {
-                            "尚未配置快速模型：请先在默认模型页指定快速模型或记忆模型，未配置时硬冲突将保留双副本"
-                        }
-                    )
+                    Text("仅在同一段记忆无法自动合并时使用。默认跟随记忆整理模型，未设置时跟随快速模型。")
+                    if (settings.memoryMergeModelId != null && mergeModel.currentModel == null) {
+                        TextButton(onClick = { vm.updateSettings { it.copy(memoryMergeModelId = null) } }) { Text("恢复跟随") }
+                    }
                 },
+            ) {
+                ModelField(
+                    model = mergeModel.currentModel,
+                    onClick = { mergeModel.open() },
+                    placeholder = if (settings.memoryMergeModelId != null) "所选模型不可用" else
+                        "跟随 · ${memoryModel.currentModel?.displayName ?: fastModel.currentModel?.displayName ?: "未设置"}",
+                    onClear = { vm.updateSettings { it.copy(memoryMergeModelId = null) } },
+                )
+            }
+            formItem(
+                headlineContent = { Text("备用融合模型") },
+                supportingContent = {
+                    Text("仅在主模型不可用、超时或返回无效内容时尝试。全部失败时保留双副本。")
+                    if (settings.memoryMergeFallbackModelId != null && fallbackModel.currentModel == null) {
+                        TextButton(onClick = { vm.updateSettings { it.copy(memoryMergeFallbackModelId = null) } }) { Text("清除备用模型") }
+                    }
+                },
+            ) {
+                ModelField(
+                    model = fallbackModel.currentModel,
+                    onClick = { fallbackModel.open() },
+                    placeholder = if (settings.memoryMergeFallbackModelId != null) "所选模型不可用" else "不启用备用模型",
+                    onClear = { vm.updateSettings { it.copy(memoryMergeFallbackModelId = null) } },
+                )
+            }
+            switchItem(
+                checked = settings.learningMemorySearch,
+                onCheckedChange = { enabled -> vm.updateSettings { it.copy(learningMemorySearch = enabled) } },
+                headlineContent = { Text("按知识点检索学习记忆") },
+                supportingContent = { Text("学习模式下可同时查找多个知识点。保留全文读取，关闭后恢复原有读取方式。") },
             )
         }
 
@@ -647,6 +683,13 @@ fun SyncTab(
         vm.updateSettings { latest -> latest.copy(memoryModelId = selected.id) }
     }
 
+    ModelListSheet(state = mergeModel) { selected ->
+        vm.updateSettings { it.copy(memoryMergeModelId = selected.id) }
+    }
+    ModelListSheet(state = fallbackModel) { selected ->
+        vm.updateSettings { it.copy(memoryMergeFallbackModelId = selected.id) }
+    }
+
     if (showCleanConfirmDialog) {
         AlertDialog(
             onDismissRequest = { showCleanConfirmDialog = false },
@@ -727,6 +770,13 @@ fun SyncTab(
                         }
                 }
             },
+            onKeepAttachments = { ids ->
+                scope.launch {
+                    runCatching { vm.dismissConflicts(ids) }
+                        .onSuccess { toaster.show("已保留云端附件并归档 ${ids.size} 条冲突", type = ToastType.Success) }
+                        .onFailure { toaster.show(it.message ?: "操作失败", type = ToastType.Error) }
+                }
+            },
             onKeepRemote = { item ->
                 scope.launch {
                     runCatching { vm.dismissConflict(item) }
@@ -750,7 +800,27 @@ private fun SyncConflictCenterDialog(
     onForkConversation: (SyncConflictEntity) -> Unit,
     onApplyLocal: (SyncConflictEntity) -> Unit,
     onKeepRemote: (SyncConflictEntity) -> Unit,
+    onKeepAttachments: (List<String>) -> Unit,
 ) {
+    val attachments = remember(conflicts) {
+        conflicts.filter { it.entityType == "file_asset" || it.entityType == "managed_file" }.map { it.id }
+    }
+    var pending by remember { mutableStateOf<List<String>>(emptyList()) }
+    if (pending.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { pending = emptyList() },
+            title = { Text("批量保留云端附件？") },
+            text = { Text("将归档选中的 ${pending.size} 条附件冲突，不应用本地副本。会话、记忆和之后新增的冲突不受影响。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    onKeepAttachments(pending)
+                    pending = emptyList()
+                }) { Text("保留云端") }
+            },
+            dismissButton = { TextButton(onClick = { pending = emptyList() }) { Text("取消") } }
+        )
+        return
+    }
     AlertDialog(
         onDismissRequest = onDismissDialog,
         title = {
@@ -784,6 +854,11 @@ private fun SyncConflictCenterDialog(
                         )
                     }
                 }
+            }
+        },
+        dismissButton = {
+            if (attachments.size > 1) {
+                TextButton(onClick = { pending = attachments }) { Text("全部附件保留云端 (${attachments.size})") }
             }
         },
         confirmButton = {

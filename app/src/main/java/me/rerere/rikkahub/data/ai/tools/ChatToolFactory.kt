@@ -74,6 +74,9 @@ class ChatToolFactory(
                     )
                 )
             }
+            if (assistant.enableMemory && assistant.learningMemoryMode && settings.learningMemorySearch) {
+                add(learningMemoryTool(memoryRepository, assistant.memoryId))
+            }
             if (shouldUseExternalWebSearch(assistant, model)) {
                 addAll(createSearchTools(settings))
             }

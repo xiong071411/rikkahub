@@ -2,6 +2,9 @@ package me.rerere.rikkahub.data.sync.v2
 
 import android.content.Context
 import androidx.core.content.edit
+import androidx.room.withTransaction
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonObject
@@ -39,6 +42,8 @@ interface SyncCoverage {
     suspend fun materializeResources()
     suspend fun confirmLocal(type: String, id: String, payload: String?) {}
     suspend fun managedTargets(): Set<String>
+    suspend fun managedAsset(path: String): SyncBlobFile? = null
+    suspend fun installManagedAsset(file: SyncBlobFile): Boolean = false
 }
 
 data class SyncCoverageIssue(val entityType: String, val entityId: String, val message: String)
@@ -56,11 +61,13 @@ class SyncCoverageStore(
     private val fastCache: SyncLocalFastCache = SyncLocalFastCache(db),
 ) : SyncCoverage {
     private val dao = db.syncCoverageDao()
+    // 只串行化落盘和清单更新。前台按需加载不应等待整轮同步或无关文件的网络传输。
+    private val installLock = Mutex()
     private val json = JsonInstant
     private val filesDir = context.filesDir
     private val preferences = context.getSharedPreferences("rikkahub.preferences", Context.MODE_PRIVATE)
     private data class Fingerprint(val length: Long, val modified: Long, val blobModified: Long, val file: SyncBlobFile)
-    private val fingerprints = HashMap<String, Fingerprint>()
+    private val fingerprints = java.util.concurrent.ConcurrentHashMap<String, Fingerprint>()
     private val workspacePayloads = LinkedHashMap<Pair<String, String>, String>()
     private val workspaceIssues = LinkedHashMap<String, SyncCoverageIssue>()
     override val issues: List<SyncCoverageIssue> get() = workspaceIssues.values.toList()
@@ -614,15 +621,61 @@ class SyncCoverageStore(
         }
     }
 
+    override suspend fun managedAsset(path: String): SyncBlobFile? {
+        if (!ExtendedSyncTypes.isResourcePath(path)) return null
+        val entry = dao.resource("file_asset", pathId(path))?.takeUnless { it.deleted } ?: return null
+        return json.decodeFromString<SyncBlobFile>(entry.payload).validate().takeIf { it.path == path }
+    }
+
+    override suspend fun installManagedAsset(file: SyncBlobFile): Boolean = installLock.withLock {
+        val id = pathId(file.path)
+        val resource = dao.resource("file_asset", id) ?: return@withLock false
+        // 下载中清单可能已被新版替换，禁止用旧下载回写新版状态。
+        if (resource.deleted || json.decodeFromString<SyncBlobFile>(resource.payload) != file ||
+            db.syncV2Dao().getOutboxEntry("file_asset", id) != null
+        ) return@withLock false
+        val hash = CanonicalSyncHash.computeSemanticHash("file_asset", resource.payload)
+        val target = confined(file.path)
+        if (resource.materializedHash == hash && target.isFile) return@withLock true
+        if (!verifiedBlob(file)) return@withLock false
+        // 聊天页先下载了同一张图片时，文件从无到有，但内容已经是目标版本。
+        if (target.isFile && target.length() == file.size && CanonicalSyncHash.sha256File(target) == file.sha256) {
+            return@withLock dao.markAssetInstalled(id, resource.payload, hash) == 1
+        }
+        target.parentFile?.mkdirs()
+        val temporary = File(target.parentFile, ".sync_${Uuid.random()}.tmp")
+        try {
+            File(filesDir, file.blobPath).copyTo(temporary, overwrite = true)
+            // 网络和大文件复制在事务外完成，替换目标前再检查一次清单与本机待上传队列。
+            db.withTransaction {
+                if (dao.resource("file_asset", id) != resource ||
+                    db.syncV2Dao().getOutboxEntry("file_asset", id) != null
+                ) return@withTransaction false
+                protectEditsDuringDownload(resource)
+                Files.move(temporary.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                dao.markAssetInstalled(id, resource.payload, hash) == 1
+            }
+        } finally {
+            temporary.delete()
+        }
+    }
+
     private suspend fun protectEditsDuringDownload(resource: SyncResourceEntity) {
         if (resource.materializedHash.isNotEmpty()) return
         val local = currentResource(resource.entityType, resource.payload)
         val hash = local?.let { CanonicalSyncHash.computeSemanticHash(resource.entityType, it) }.orEmpty()
-        if (hash == resource.localHash) return
+        if (hash == resource.localHash ||
+            hash == CanonicalSyncHash.computeSemanticHash(resource.entityType, resource.payload)
+        ) return
+        val name = if (resource.entityType == "file_asset") {
+            json.decodeFromString<SyncBlobFile>(resource.payload).path.substringAfterLast('/')
+        } else {
+            json.decodeFromString<SkillBundleSyncPayload>(resource.payload).directory
+        }
         val state = db.syncV2Dao().getEntityState(resource.entityType, resource.entityId)
         db.syncV2Dao().upsertConflict(SyncConflictEntity(
             id = "resource-${Uuid.random()}", entityType = resource.entityType, entityId = resource.entityId,
-            title = "资源下载期间的本地修改", operation = if (local == null) "delete" else "upsert",
+            title = "$name · 下载期间本地内容已变更", operation = if (local == null) "delete" else "upsert",
             baseRevision = state?.lastSyncedRevision ?: 0L, serverRevision = state?.lastSyncedRevision ?: 0L,
             localPayload = local.orEmpty(), serverPayload = resource.payload, createdAt = System.currentTimeMillis(),
         ))
@@ -635,26 +688,15 @@ class SyncCoverageStore(
                 "skill_bundle"
             )
         }) {
-            val hash = CanonicalSyncHash.computeSemanticHash(resource.entityType, resource.payload)
-            if (db.syncV2Dao().getOutboxEntry(resource.entityType, resource.entityId) != null) continue
             if (resource.entityType == "file_asset") {
                 val file = json.decodeFromString<SyncBlobFile>(resource.payload).validate()
-                val target = confined(file.path)
-                if (resource.materializedHash == hash && target.isFile) continue
-                if (!verifiedBlob(file)) continue
-                protectEditsDuringDownload(resource)
-                if (!target.isFile || target.length() != file.size ||
-                    CanonicalSyncHash.sha256File(target) != file.sha256) {
-                    target.parentFile?.mkdirs()
-                    val temporary = File(target.parentFile, ".sync_${Uuid.random()}.tmp")
-                    try {
-                        File(filesDir, file.blobPath).copyTo(temporary, overwrite = true)
-                        Files.move(temporary.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
-                    } finally {
-                        temporary.delete()
-                    }
-                }
-            } else if (resource.entityType == "skill_bundle") {
+                if (resource.materializedHash.isNotEmpty() && confined(file.path).isFile) continue
+                installManagedAsset(file)
+                continue
+            }
+            val hash = CanonicalSyncHash.computeSemanticHash(resource.entityType, resource.payload)
+            if (db.syncV2Dao().getOutboxEntry(resource.entityType, resource.entityId) != null) continue
+            if (resource.entityType == "skill_bundle") {
                 val bundle = json.decodeFromString<SkillBundleSyncPayload>(resource.payload).validate()
                 val target = confined("skills/${bundle.directory}")
                 if (resource.materializedHash == hash && bundle.files.all { File(target, it.path).isFile }) continue

@@ -63,6 +63,43 @@ class MemoryToolsTest {
     }
 
     @Test
+    fun `learning search keeps complete chapters and falls back to original text when uncertain`() = runBlocking {
+        val path = "/areas/learning/math.md"
+        val original = "# 共性\n先核对定义域\n## 圆锥曲线\n- 双曲线离心率\n  注意反例\n- 渐近线\n## 数列\n- 等差"
+        call(MemoryToolNames.WRITE) {
+            put("path", path)
+            put("content", original)
+            put("if_version", "new")
+        }
+        val search = learningMemoryTool(repository, "assistant")
+        suspend fun find(vararg topics: String): JsonObject {
+            val output = search.execute(buildJsonObject {
+                put("path", path)
+                put("topics", buildJsonArray { topics.forEach { add(it) } })
+                put("assistant_id", "other")
+            })
+            return Json.parseToJsonElement((output.single() as UIMessagePart.Text).text).jsonObject
+        }
+        val matched = find("双曲线", "渐近线")
+        assertEquals("chapters", matched.string("mode"))
+        val chapter = matched.getValue("files").jsonArray.single().jsonObject
+        assertEquals(original.substringBefore("## 数列"), chapter.string("content"))
+        assertFalse(chapter.containsKey("version"))
+        for (topics in listOf(listOf("双曲线", "未知概念"), listOf("整卷复习"), emptyList())) {
+            val result = find(*topics.toTypedArray())
+            assertEquals("full", result.string("mode"))
+            assertEquals(original, result.getValue("files").jsonArray.single().jsonObject.string("content"))
+        }
+        val other = learningMemoryTool(repository, "other").execute(buildJsonObject {
+            put("path", path)
+            put("topics", "离心率")
+            put("assistant_id", "assistant")
+        })
+        assertFalse((other.single() as UIMessagePart.Text).text.contains("注意反例"))
+        assertFalse(tools.containsKey(MemoryToolNames.SEARCH_LEARNING))
+    }
+
+    @Test
     fun `memory_read accepts a single path string`() = runBlocking {
         repository.writeFile("assistant", "/profile.md", "- [stated] Name is Lin\n")
 

@@ -24,6 +24,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -106,8 +107,12 @@ fun ChatMessageNerdLine(
                 StatsItem(
                     icon = { StatsIcon(HugeIcons.Layers01, stringResource(R.string.chat_message_usage_context)) },
                     content = {
-                        Text(text = stringResource(R.string.chat_message_usage_context_short, stats.contextTokens.formatNumber()))
-                        val cached = stats.lastUsage.cachedTokens
+                        if (stats.contextTokens != null) {
+                            Text(stringResource(R.string.chat_message_usage_context_short, stats.contextTokens.formatNumber()))
+                        } else {
+                            Text("累计 ${(usage.promptTokens + usage.completionTokens).formatNumber()}")
+                        }
+                        val cached = stats.lastUsage?.cachedTokens ?: 0
                         if (cached > 0) {
                             Text(text = stringResource(R.string.chat_message_usage_cached_short, cached.formatNumber()))
                         }
@@ -150,10 +155,14 @@ private fun UsageSheet(
                 style = MaterialTheme.typography.titleMedium,
             )
             CardGroup {
-                contextUsageItem(lastUsage = stats.lastUsage, contextLength = contextLength)
+                if (stats.lastUsage != null) {
+                    contextUsageItem(lastUsage = stats.lastUsage, contextLength = contextLength)
+                } else {
+                    item(headlineContent = { Text("缺少最后一次请求的用量，仅显示已知累计值") })
+                }
                 val total = stats.total
-                if (stats.steps > 1) {
-                    usageItem(R.string.chat_message_usage_step_count, stats.steps.toString())
+                if (stats.steps > 1 || stats.lastUsage == null) {
+                    if (stats.steps > 1) usageItem(R.string.chat_message_usage_step_count, stats.steps.toString())
                     usageItem(R.string.chat_message_usage_total_input, total.promptTokens.exact())
                     if (total.cachedTokens > 0) usageItem(R.string.chat_message_usage_total_cached, total.cachedTokens.exact())
                     usageItem(R.string.chat_message_usage_total_output, total.completionTokens.exact())
@@ -161,6 +170,28 @@ private fun UsageSheet(
                 if (stats.tps != null) usageItem(R.string.chat_message_usage_speed, "${stats.tps.toFixed(1)} tok/s")
                 if (stats.durationMillis != null) {
                     usageItem(R.string.chat_message_usage_duration, "${(stats.durationMillis / 1000f).toFixed(1)}s")
+                }
+            }
+            if (stats.requests.size > 1 || stats.steps > 1 && stats.requests.isNotEmpty()) {
+                var expanded by rememberSaveable { mutableStateOf(false) }
+                TextButton(onClick = { expanded = !expanded }) {
+                    Text(if (expanded) "收起逐次用量" else "查看逐次用量")
+                }
+                if (expanded) {
+                    CardGroup {
+                        val offset = (stats.steps - stats.requests.size).coerceAtLeast(0)
+                        if (offset > 0) item(headlineContent = { Text("前 $offset 次请求未记录明细") })
+                        stats.requests.forEachIndexed { index, request ->
+                            item(
+                                headlineContent = { Text("第 ${offset + index + 1} 次请求") },
+                                supportingContent = {
+                                    Text(if (request == null) "未上报用量" else
+                                        "输入 ${request.promptTokens.exact()}（含缓存 ${request.cachedTokens.exact()}）" +
+                                            " · 输出 ${request.completionTokens.exact()}")
+                                },
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -311,15 +342,16 @@ fun StatsItem(
 
 private data class NerdStats(
     val total: TokenUsage,
-    val lastUsage: TokenUsage,
+    val lastUsage: TokenUsage?,
+    val requests: List<TokenUsage?>,
     val steps: Int,
-    val contextTokens: Int,
+    val contextTokens: Int?,
     val durationMillis: Long?,
     val tps: Float?,
 )
 
 private fun UIMessage.nerdStats(usage: TokenUsage): NerdStats {
-    val last = lastRequestUsage() ?: usage
+    val last = lastRequestUsage()
     // 旧消息没有记录生成耗时，退回用创建到完成的总时长估算
     val durationMillis = finishedAt?.let { finishedAt ->
         generationTimeMs ?: Duration.between(
@@ -330,8 +362,9 @@ private fun UIMessage.nerdStats(usage: TokenUsage): NerdStats {
     return NerdStats(
         total = usage,
         lastUsage = last,
-        steps = stepCount ?: 1,
-        contextTokens = last.promptTokens + last.completionTokens,
+        requests = stepUsages,
+        steps = stepCount ?: stepUsages.size.coerceAtLeast(1),
+        contextTokens = last?.let { it.promptTokens + it.completionTokens },
         durationMillis = durationMillis,
         tps = durationMillis?.let { usage.completionTokens.toFloat() / it * 1000 },
     )

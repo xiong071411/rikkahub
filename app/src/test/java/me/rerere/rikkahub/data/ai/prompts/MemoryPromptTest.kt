@@ -41,6 +41,19 @@ class MemoryPromptTest {
     }
 
     @Test
+    fun `learning lookup is optional and keeps full reads for complex work`() {
+        for (compact in listOf(true, false)) {
+            val search = buildMemoryPrompt(listOf(food), learningMode = true, compactPrompt = compact, learningSearch = true)
+            assertTrue(search.contains("search_learning_memory"))
+            assertTrue(search.contains("memory_read"))
+            assertTrue(search.contains("exams"))
+            assertFalse(buildMemoryPrompt(listOf(food), learningMode = true, compactPrompt = compact)
+                .contains("search_learning_memory"))
+            assertFalse(buildMemoryPrompt(listOf(food), learningSearch = true).contains("search_learning_memory"))
+        }
+    }
+
+    @Test
     fun `missing files are shown as empty and creatable`() {
         val prompt = buildMemoryPrompt(emptyList())
 

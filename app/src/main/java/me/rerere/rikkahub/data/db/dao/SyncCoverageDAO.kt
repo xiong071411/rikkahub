@@ -61,6 +61,9 @@ interface SyncCoverageDAO {
     @Query("DELETE FROM memory_consolidation WHERE conversation_id = :id")
     suspend fun deleteMemoryProgress(id: String)
 
+    @Query("UPDATE sync_resources SET materializedHash = :hash WHERE entityType = 'file_asset' AND entityId = :id AND payload = :payload AND deleted = 0")
+    suspend fun markAssetInstalled(id: String, payload: String, hash: String): Int
+
     @Query("SELECT * FROM sync_resources ORDER BY entityType, entityId")
     suspend fun resources(): List<SyncResourceEntity>
 

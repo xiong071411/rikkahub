@@ -458,6 +458,8 @@ class IncrementalSyncEngine(
     private val syncMutex = Mutex()
     private val backgroundJobLock = Any()
     private val fastCache = SyncLocalFastCache(database)
+    // 按内容路径复用前台和同步队列的下载，避免为每个历史附件永久持有锁。
+    private val downloadLocks = Array(64) { Mutex() }
     private val activeDownloadTempFiles = ConcurrentHashMap.newKeySet<String>()
 
     @Volatile
@@ -1142,15 +1144,22 @@ class IncrementalSyncEngine(
     suspend fun resolveConflictDismiss(
         conflictId: String,
         config: SyncServerConfig,
+    ): Result<Unit> = resolveConflictsDismiss(listOf(conflictId), config)
+
+    suspend fun resolveConflictsDismiss(
+        conflictIds: List<String>,
+        config: SyncServerConfig,
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            syncV2Dao.markConflictResolved(conflictId)
+            val ids = conflictIds.distinct()
+            runInTransaction { ids.forEach { syncV2Dao.markConflictResolved(it) } }
             _unresolvedConflictCount.value = syncV2Dao.getUnresolvedConflicts().size
-            ackRemoteConflictQuietly(conflictId, config)
+            ids.forEach { ackRemoteConflictQuietly(it, config) }
         }
     }
 
     private fun ackRemoteConflictQuietly(conflictId: String, config: SyncServerConfig) {
+        if (conflictId.startsWith("resource-") || conflictId.startsWith("reconcile-")) return
         val baseUrl = config.serverUrl.trim().trimEnd('/')
         val token = config.authToken.trim()
         if (baseUrl.isBlank() || token.isBlank()) return
@@ -1949,6 +1958,10 @@ class IncrementalSyncEngine(
     private fun extractDisplayTitle(entityType: String, payloadJson: String, fallbackId: String): String {
         if (payloadJson.isNotBlank()) {
             val obj = runCatching { json.parseToJsonElement(payloadJson) as? JsonObject }.getOrNull()
+            if (entityType == "file_asset" || entityType == "managed_file") {
+                ((obj?.get("path") ?: obj?.get("relativePath")) as? JsonPrimitive)?.content
+                    ?.substringAfterLast('/')?.takeIf { it.isNotBlank() }?.let { return it }
+            }
             val candidate = ((obj?.get("title") ?: obj?.get("name")) as? JsonPrimitive)
                 ?.takeIf { it.isString }
                 ?.content
@@ -2700,7 +2713,14 @@ class IncrementalSyncEngine(
             return@withContext OnDemandDownloadResult.ALREADY_EXISTS
         }
         val (baseUrl, token) = validateConfigOrThrow(config)
-        val downloaded = downloadFileAtomically(baseUrl, token, relPath, destFile)
+        val asset = coverage?.managedAsset(relPath)
+        val downloaded = if (asset == null) {
+            downloadFileAtomically(baseUrl, token, relPath, destFile)
+        } else {
+            downloadFileAtomically(
+                baseUrl, token, asset.blobPath, File(localFilesDir, asset.blobPath), fallbackPath = relPath
+            ) && coverage?.installManagedAsset(asset) == true
+        }
         if (downloaded) {
             runCatching { syncV2Dao.deleteFileQueue("download", relPath) }
             OnDemandDownloadResult.DOWNLOADED
@@ -3128,11 +3148,25 @@ class IncrementalSyncEngine(
      * 先下载至同目录隐藏 `.tmp` 文件并刷盘 `fd.sync()`，再原子重命名为正式目标文件，防止断网或强杀留下半截损坏图片。
      * @return true 表示成功落盘，false 表示远端返回 404（文件不存在）。
      */
-    private fun downloadFileAtomically(
+    private suspend fun downloadFileAtomically(
         baseUrl: String,
         token: String,
         relPath: String,
         destFile: File,
+        fallbackPath: String? = null,
+    ): Boolean = downloadLocks[relPath.hashCode() and 63].withLock {
+        // 等待锁时另一个下载可能已完成。旧服务仅支持原路径，回退时仍按清单校验哈希。
+        isManagedFileLocallyReady(relPath, destFile) ||
+            fetchFileAtomically(baseUrl, token, relPath, destFile, relPath) ||
+            (fallbackPath != null && fetchFileAtomically(baseUrl, token, relPath, destFile, fallbackPath))
+    }
+
+    private fun fetchFileAtomically(
+        baseUrl: String,
+        token: String,
+        relPath: String,
+        destFile: File,
+        sourcePath: String,
     ): Boolean {
         val parent = destFile.parentFile ?: error("目标路径缺少父目录: $relPath")
         if (!parent.exists()) parent.mkdirs()
@@ -3141,7 +3175,7 @@ class IncrementalSyncEngine(
 
         try {
             val req = Request.Builder()
-                .url(buildUrl(baseUrl, "api/sync/files/download/$relPath"))
+                .url(buildUrl(baseUrl, "api/sync/files/download/$sourcePath"))
                 .addHeader("Authorization", "Bearer $token")
                 .get()
                 .build()
@@ -3169,6 +3203,8 @@ class IncrementalSyncEngine(
                 return false
             }
 
+            // 无清单的旧路径可能在网络请求期间已由另一方写入，不能覆盖。
+            if (!relPath.startsWith("sync_blobs/") && isManagedFileLocallyReady(relPath, destFile)) return true
             try {
                 Files.move(
                     tmpFile.toPath(),
