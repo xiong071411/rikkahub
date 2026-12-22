@@ -1,6 +1,16 @@
 package me.rerere.ui.chemistry
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Constraints
+import me.rerere.ui.diagrams.VisualDiagramCanvas
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.material3.FilterChip
 import androidx.compose.runtime.getValue
@@ -58,7 +68,7 @@ private const val MAX_INLINE_LARGE_MOLECULE_HEIGHT_DP = 280f
 private const val MAX_INLINE_DISPLAY_SCALE = 1.0f
 private const val MAX_TINY_MOLECULE_DISPLAY_SCALE = 1.18f
 private const val TINY_MOLECULE_EXTENT_DP = 100f
-private const val MAX_INLINE_REACTION_HEIGHT_DP = 136f
+private const val MAX_INLINE_REACTION_HEIGHT_DP = 164f
 private const val MAX_INLINE_REACTION_SCALE = 0.9f
 private const val MAX_FULLSCREEN_REACTION_HEIGHT_DP = 320f
 private const val MAX_FULLSCREEN_REACTION_SCALE = 1.6f
@@ -69,6 +79,17 @@ private const val MIN_STROKE_PX = 1.15f
 fun ChemicalStructureBlock(
     spec: ChemicalStructureSpec,
     modifier: Modifier = Modifier,
+    fallback: @Composable () -> Unit,
+) {
+    androidx.compose.runtime.key(spec) {
+        ChemicalStructureContent(spec, modifier, fallback)
+    }
+}
+
+@Composable
+private fun ChemicalStructureContent(
+    spec: ChemicalStructureSpec,
+    modifier: Modifier,
     fallback: @Composable () -> Unit,
 ) {
     val result = produceState<ChemicalDiagramResult>(ChemicalDiagramResult.Loading, spec) {
@@ -98,45 +119,116 @@ fun ChemicalStructureBlock(
 
         ChemicalDiagramResult.Invalid -> fallback()
         is ChemicalDiagramResult.Ready -> {
-            var mode by remember(spec) { mutableStateOf(spec.display) }
+            var mode by remember(spec) { mutableStateOf("auto") }
+            var overrides by remember(spec) { mutableStateOf(emptyMap<Int, String>()) }
             var expanded by remember(spec) { mutableStateOf(emptySet<Int>()) }
-            var numbered by remember(spec) { mutableStateOf(spec.numbered) }
+            var numbered by remember(spec) { mutableStateOf<Boolean?>(null) }
             var stats by remember(spec) { mutableStateOf(false) }
-            val input = result.reactants + result.products
-            val diagrams = remember(input, mode, expanded, numbered, spec) {
-                input.map { it.teachingView(mode, expanded, numbered, spec.highlight, spec.rotation) }
+            var showNotes by remember(spec) { mutableStateOf(true) }
+            val reaction = spec.type == ChemicalStructureType.REACTION
+            val entries = remember(spec) { spec.reactants + spec.products }
+            val source = remember(result) { result.reactants + result.products }
+            val hasNotes = spec.overlay != null || entries.any {
+                it.annotations.isNotEmpty() || it.highlight.isNotEmpty() || it.overlay != null || it.label != null || it.numbered
+            }
+            val modelNumbering = spec.numbered || entries.any { it.numbered }
+            // 生成氢坐标和绘制标注在后台完成，切换时保留上一帧，避免聊天列表高度闪动。
+            val views by produceState<List<ParticipantView>>(
+                emptyList(), source, spec, mode, overrides, expanded, numbered, showNotes,
+            ) {
+                val selected = mode
+                val local = overrides
+                val opened = expanded
+                val ids = numbered
+                val notes = showNotes
+                value = withContext(Dispatchers.Default) {
+                    source.mapIndexed { i, diagram ->
+                        val item = entries[i]
+                        val requested = local[i] ?: selected
+                        val target = if (reaction && i !in local && requested == "auto" && item.display == "auto") spec.display else requested
+                        val number = ids ?: (notes && (item.numbered || spec.numbered))
+                        val resolved = diagram.effectiveMode(item, target, reaction, number)
+                        val formula = if (resolved == "structural" && ('/' in item.smiles || '\\' in item.smiles)) {
+                            null
+                        } else diagram.formulaText(resolved)
+                        val show = notes && resolved != "original"
+                        val drawing = if (formula == null) {
+                            val view = diagram.teachingView(
+                                resolved, opened, number, if (show) item.highlight else emptySet(), item.rotation,
+                            )
+                            if (show) view.annotated(item.annotations) else MarkedStructure(view.copy(label = null))
+                        } else MarkedStructure(diagram)
+                        ParticipantView(item, drawing.diagram, formula, resolved, drawing.detailDiagram())
+                    }
+                }
             }
             Column(modifier) {
                 if (spec.type != ChemicalStructureType.POLYMER) {
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("auto" to "教学", "expanded" to "全展开", "condensed" to "逐碳", "original" to "原图").forEach { (key, title) ->
+                        displayModes.forEach { (key, title) ->
                             FilterChip(selected = mode == key, onClick = {
                                 mode = key
                                 expanded = emptySet()
+                                overrides = emptyMap()
                             }, label = { Text(title) })
                         }
-                        FilterChip(selected = numbered, onClick = { numbered = !numbered }, label = { Text("编号") })
+                        if (hasNotes) {
+                            FilterChip(selected = showNotes, onClick = { showNotes = !showNotes }, label = { Text("显示标注") })
+                        }
+                        FilterChip(
+                            selected = numbered ?: modelNumbering,
+                            onClick = { numbered = !(numbered ?: modelNumbering) },
+                            label = { Text("编号") },
+                        )
                         FilterChip(selected = stats, onClick = { stats = !stats }, label = { Text("统计") })
                     }
                 }
-                ChemicalStructureCard(
-                    spec = spec,
-                    reactants = diagrams.take(result.reactants.size),
-                    products = diagrams.drop(result.reactants.size),
-                    modifier = Modifier.fillMaxWidth(),
-                    onAtom = if (mode != "original" && spec.type == ChemicalStructureType.MOLECULE) {
-                        { index ->
-                            if (index < input.first().atoms.size) {
-                                expanded = if (index in expanded) expanded - index else expanded + index
+                if (views.isEmpty()) {
+                    Spacer(Modifier.height(148.dp))
+                } else {
+                    ChemicalStructureCard(
+                        spec, views, showNotes,
+                        onMode = { i, next ->
+                            overrides = if (next == null) overrides - i else overrides + (i to next)
+                        },
+                        onAtom = if (spec.type == ChemicalStructureType.MOLECULE && views.first().mode != "original") {
+                            { index ->
+                                if (index < source.first().atoms.size) {
+                                    expanded = if (index in expanded) expanded - index else expanded + index
+                                }
+                            }
+                        } else null,
+                    )
+                    if (showNotes) {
+                        views.forEach { item ->
+                            item.detail?.let { detail ->
+                                Text(
+                                    item.spec.annotations.firstOrNull { it.type == "zoom" }?.text?.ifBlank { "局部放大" } ?: "局部放大",
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                                MoleculeDiagramCanvas(detail, null, Modifier.fillMaxWidth().height(156.dp).clipToBounds())
                             }
                         }
-                    } else null,
-                )
-                if (stats) input.forEach { Text(it.atomSummary(), style = MaterialTheme.typography.bodySmall) }
+                    }
+                }
+                if (stats) source.forEach { Text(it.atomSummary(), style = MaterialTheme.typography.bodySmall) }
             }
         }
     }
 }
+
+private val displayModes = listOf(
+    "auto" to "教学", "structural" to "结构简式", "formula" to "分子式",
+    "expanded" to "全展开", "condensed" to "逐碳", "skeletal" to "键线式", "original" to "原图",
+)
+
+private data class ParticipantView(
+    val spec: ChemicalMoleculeSpec,
+    val diagram: ChemicalMoleculeDiagram,
+    val formula: String?,
+    val mode: String,
+    val detail: ChemicalMoleculeDiagram?,
+)
 
 private sealed interface ChemicalDiagramResult {
     data object Loading : ChemicalDiagramResult
@@ -150,98 +242,73 @@ private sealed interface ChemicalDiagramResult {
 @Composable
 private fun ChemicalStructureCard(
     spec: ChemicalStructureSpec,
-    reactants: List<ChemicalMoleculeDiagram>,
-    products: List<ChemicalMoleculeDiagram>,
-    modifier: Modifier,
+    views: List<ParticipantView>,
+    showNotes: Boolean,
+    onMode: (Int, String?) -> Unit,
     onAtom: ((Int) -> Unit)?,
 ) {
-    DiagramCardFrame(title = spec.name, modifier = modifier) { contentModifier, isFullScreen ->
+    DiagramCardFrame(title = spec.name) { contentModifier, isFullScreen ->
         val isZoomed = isFullScreen && LocalDiagramIsZoomed.current
-        BoxWithConstraints(contentModifier) {
+        BoxWithConstraints(contentModifier, contentAlignment = Alignment.Center) {
             val availableWidth = maxWidth.value
             val availableHeight = maxHeight.value
-            // 内嵌模式下外层 Column 必须占满宽度，否则窄高型大分子（如催产素）会贴左对齐而非居中
-            Column(
-                modifier = if (isFullScreen) Modifier.fillMaxSize() else Modifier.fillMaxWidth(),
-                verticalArrangement = if (isFullScreen) Arrangement.Center else Arrangement.spacedBy(8.dp),
-            ) {
-                if (spec.type == ChemicalStructureType.MOLECULE || spec.type == ChemicalStructureType.POLYMER) {
-                    val diagram = reactants.single()
-                    if (isFullScreen) {
-                        MoleculeItem(
-                            diagram = diagram,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f),
-                            fillAvailableSpace = true,
-                            repeatLabel = spec.repeatLabel,
-                            onAtom = onAtom,
-                        )
-                    } else {
-                        val maxExtent = max(diagram.width, diagram.height)
-                        val maxInlineScale = if (maxExtent < TINY_MOLECULE_EXTENT_DP) {
-                            MAX_TINY_MOLECULE_DISPLAY_SCALE
-                        } else {
-                            MAX_INLINE_DISPLAY_SCALE
-                        }
-                        val maxInlineHeight = if (diagram.atoms.size >= 36) {
-                            MAX_INLINE_LARGE_MOLECULE_HEIGHT_DP
-                        } else {
-                            MAX_INLINE_MOLECULE_HEIGHT_DP
-                        }
-                        val fitScale = minOf(
-                            availableWidth / diagram.width,
-                            maxInlineHeight / diagram.height,
-                            maxInlineScale,
-                        ).coerceAtLeast(0.1f)
-                        MoleculeItem(
-                            diagram = diagram,
-                            modifier = Modifier.align(Alignment.CenterHorizontally),
-                            width = diagram.width * fitScale,
-                            height = diagram.height * fitScale,
-                            repeatLabel = spec.repeatLabel,
-                            onAtom = onAtom,
-                        )
-                    }
+            val surface = MaterialTheme.colorScheme.surfaceContainerLow
+            if (spec.type != ChemicalStructureType.REACTION) {
+                val item = views.single()
+                val diagram = item.diagram
+                val formula = item.formula
+                if (formula != null) {
+                    Text(
+                        text = formula,
+                        modifier = Modifier.horizontalScroll(rememberScrollState(), enabled = !isZoomed).padding(vertical = 18.dp),
+                        style = MaterialTheme.typography.titleLarge,
+                        fontSize = if (isFullScreen) 34.sp else 22.sp,
+                        softWrap = false,
+                    )
                 } else {
-                    val maxItemHeight = if (isFullScreen) {
-                        min(availableHeight * 0.72f, MAX_FULLSCREEN_REACTION_HEIGHT_DP).coerceAtLeast(180f)
-                    } else {
-                        MAX_INLINE_REACTION_HEIGHT_DP
-                    }
-                    val maxItemScale = if (isFullScreen) MAX_FULLSCREEN_REACTION_SCALE else MAX_INLINE_REACTION_SCALE
-                    val reactionModifier = if (isFullScreen) {
-                        Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                    } else {
-                        Modifier.fillMaxWidth()
-                    }
-                    // 利用 widthIn(min = availableWidth)：反应式较窄时自动居中，超宽时从左起平滑横向滚动；放大后关闭横向滚动以免抢占平移手势
-                    Box(
-                        modifier = reactionModifier,
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .horizontalScroll(rememberScrollState(), enabled = !isZoomed)
-                                .widthIn(min = availableWidth.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center,
-                        ) {
-                            ReactionSide(reactants, availableWidth, maxItemHeight, maxItemScale)
-                            ReactionArrow()
-                            ReactionSide(products, availableWidth, maxItemHeight, maxItemScale)
+                    val scale = minOf(
+                        availableWidth / diagram.width,
+                        (if (diagram.atoms.size >= 36) MAX_INLINE_LARGE_MOLECULE_HEIGHT_DP else MAX_INLINE_MOLECULE_HEIGHT_DP) / diagram.height,
+                        if (max(diagram.width, diagram.height) < TINY_MOLECULE_EXTENT_DP) MAX_TINY_MOLECULE_DISPLAY_SCALE
+                        else MAX_INLINE_DISPLAY_SCALE,
+                    ).coerceAtLeast(.01f)
+                    MoleculeItem(
+                        diagram = diagram,
+                        modifier = if (isFullScreen) Modifier.fillMaxSize() else Modifier,
+                        fillAvailableSpace = isFullScreen,
+                        width = diagram.width * scale,
+                        height = diagram.height * scale,
+                        repeatLabel = spec.repeatLabel,
+                        onAtom = onAtom,
+                    )
+                }
+                if (showNotes && item.mode != "original") item.spec.overlay?.let {
+                    VisualDiagramCanvas(it, surface, Modifier.matchParentSize())
+                }
+            } else {
+                val limit = if (isFullScreen) min(availableHeight * .72f, MAX_FULLSCREEN_REACTION_HEIGHT_DP)
+                    else MAX_INLINE_REACTION_HEIGHT_DP
+                val cap = if (isFullScreen) MAX_FULLSCREEN_REACTION_SCALE else MAX_INLINE_REACTION_SCALE
+                // 同一式子共用字号与运算符比例。限定复杂图的尺寸，不把小分子拉满整块屏幕。
+                val unit = if (isFullScreen) 26f else if (availableWidth < 280f) 17f else 19f
+                Box(
+                    Modifier.horizontalScroll(rememberScrollState(), enabled = !isZoomed).widthIn(min = availableWidth.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        views.forEachIndexed { i, view ->
+                            when (i) {
+                                0 -> Unit
+                                spec.reactants.size -> ReactionArrow(spec, unit)
+                                else -> ReactionPlus(unit)
+                            }
+                            ReactionParticipant(
+                                view, unit, availableWidth, limit, cap, showNotes,
+                                onMode = { onMode(i, it) },
+                            )
                         }
                     }
-                    spec.conditions?.let { conditions ->
-                        Text(
-                            text = conditions,
-                            modifier = Modifier.align(Alignment.CenterHorizontally),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                    if (showNotes) spec.overlay?.let { VisualDiagramCanvas(it, surface, Modifier.matchParentSize()) }
                 }
             }
         }
@@ -249,20 +316,59 @@ private fun ChemicalStructureCard(
 }
 
 @Composable
-private fun ReactionSide(
-    diagrams: List<ChemicalMoleculeDiagram>,
+private fun ReactionParticipant(
+    view: ParticipantView,
+    unit: Float,
     availableWidth: Float,
-    maxItemHeight: Float,
-    maxItemScale: Float,
+    limit: Float,
+    cap: Float,
+    showNotes: Boolean,
+    onMode: (String?) -> Unit,
 ) {
-    diagrams.forEachIndexed { index, diagram ->
-        if (index > 0) ReactionPlus()
-        val itemScale = reactionItemScale(diagram, availableWidth, maxItemHeight, maxItemScale)
-        MoleculeItem(
-            diagram = diagram,
-            width = diagram.width * itemScale,
-            height = diagram.height * itemScale,
-        )
+    var menu by remember { mutableStateOf(false) }
+    val molecule = view.spec
+    val diagram = view.diagram
+    val scale = reactionItemScale(diagram, availableWidth, limit, cap)
+    val font = TextStyle(fontSize = unit.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.sp)
+    val caption = molecule.label?.takeIf { showNotes }
+    Box {
+        Column(
+            Modifier.clickable(onClickLabel = "切换该物质的显示方式") { menu = true }.padding(horizontal = 2.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            // 标签上下留同高空间，使短式、分子结构和运算符始终共用一条中心线。
+            if (caption != null) Spacer(Modifier.height(unit.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (molecule.coefficient != 1) Text(molecule.coefficient.toString(), style = font)
+                Box(contentAlignment = Alignment.Center) {
+                    if (view.formula != null) {
+                        Text(view.formula, style = font, softWrap = false, modifier = Modifier.padding(vertical = 10.dp))
+                    } else {
+                        MoleculeDiagramCanvas(
+                            diagram, null, Modifier.width((diagram.width * scale).dp).height((diagram.height * scale).dp),
+                        )
+                    }
+                    if (showNotes && view.mode != "original") molecule.overlay?.let {
+                        VisualDiagramCanvas(it, MaterialTheme.colorScheme.surfaceContainerLow, Modifier.matchParentSize())
+                    }
+                }
+                molecule.state?.let {
+                    Text(if (it == "↓" || it == "↑") it else "($it)", style = font)
+                }
+            }
+            if (caption != null) {
+                Text(caption, modifier = Modifier.height(unit.dp), style = MaterialTheme.typography.labelMedium, maxLines = 1)
+            }
+        }
+        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            DropdownMenuItem(text = { Text("跟随整图") }, onClick = { menu = false; onMode(null) })
+            displayModes.forEach { (key, label) ->
+                DropdownMenuItem(
+                    text = { Text(if (view.mode == key) "✓ $label" else label) },
+                    onClick = { menu = false; onMode(key) },
+                )
+            }
+        }
     }
 }
 
@@ -272,12 +378,12 @@ private fun reactionItemScale(
     maxHeight: Float,
     maxScale: Float,
 ): Float {
-    val widthCap = (availableWidth * 0.72f).coerceAtLeast(72f)
+    val widthCap = (availableWidth * 0.75f).coerceAtLeast(150f)
     return minOf(
         widthCap / diagram.width,
         maxHeight / diagram.height,
         maxScale,
-    ).coerceAtLeast(0.1f)
+    ).coerceAtLeast(0.01f)
 }
 
 @Composable
@@ -326,30 +432,72 @@ private fun MoleculeItem(
 }
 
 @Composable
-private fun ReactionPlus() {
-    Text(
-        text = "+",
-        modifier = Modifier.padding(horizontal = 3.dp),
-        style = MaterialTheme.typography.titleMediumEmphasized,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
+private fun ReactionPlus(unit: Float) {
+    val color = MaterialTheme.colorScheme.onSurface
+    Canvas(Modifier.size((unit * 1.52f).dp)) {
+        val arm = size.width * .265f
+        val width = size.width * .073f
+        drawLine(color, center - Offset(arm, 0f), center + Offset(arm, 0f), width, StrokeCap.Round)
+        drawLine(color, center - Offset(0f, arm), center + Offset(0f, arm), width, StrokeCap.Round)
+    }
 }
 
 @Composable
-private fun ReactionArrow() {
-    val color = MaterialTheme.colorScheme.onSurfaceVariant
-    Canvas(modifier = Modifier.size(width = 40.dp, height = 24.dp)) {
-        val start = Offset(4.dp.toPx(), size.height / 2f)
-        val end = Offset(size.width - 4.dp.toPx(), size.height / 2f)
-        val stroke = 1.6.dp.toPx()
-        drawLine(color, start, end, strokeWidth = stroke, cap = StrokeCap.Round)
-        val head = Path().apply {
-            moveTo(end.x, end.y)
-            lineTo(end.x - 6.5.dp.toPx(), end.y - 4.dp.toPx())
-            lineTo(end.x - 6.5.dp.toPx(), end.y + 4.dp.toPx())
-            close()
+private fun ReactionArrow(spec: ChemicalStructureSpec, unit: Float) {
+    val color = MaterialTheme.colorScheme.onSurface
+    val text = MaterialTheme.typography.labelMedium.copy(fontSize = (unit * .68f).sp, lineHeight = (unit * .86f).sp)
+    // 两行同时测量，在最长条件下方居中画箭头，不以条件长度改变方程式中线。
+    Layout(
+        modifier = Modifier.padding(horizontal = 6.dp),
+        content = {
+            Text(spec.conditions.orEmpty(), style = text, textAlign = TextAlign.Center)
+            Text(spec.below.orEmpty(), style = text, textAlign = TextAlign.Center)
+            Spacer(Modifier.drawWithCache {
+                val middle = size.height / 2f
+                val head = size.height * .49f
+                val thickness = size.height * .115f
+                val equilibrium = spec.arrow == "equilibrium"
+                val path = Path()
+                fun tip(x: Float, y: Float, direction: Float) {
+                    path.moveTo(x, y)
+                    path.lineTo(x - direction * head, y - head * .45f)
+                    path.lineTo(x - direction * head, y + head * .45f)
+                    path.close()
+                }
+                val gap = size.height * .155f
+                if (equilibrium) {
+                    tip(size.width, middle - gap, 1f)
+                    tip(0f, middle + gap, -1f)
+                } else if (spec.arrow == "reverse") tip(0f, middle, -1f)
+                else if (spec.arrow != "equals") tip(size.width, middle, 1f)
+                onDrawBehind {
+                    if (equilibrium || spec.arrow == "equals") {
+                        val short = if (equilibrium) head * .8f else 0f
+                        drawLine(color, Offset(0f, middle - gap), Offset(size.width - short, middle - gap), thickness)
+                        drawLine(color, Offset(short, middle + gap), Offset(size.width, middle + gap), thickness)
+                    } else {
+                        val reverse = spec.arrow == "reverse"
+                        drawLine(color, Offset(if (reverse) head * .8f else 0f, middle),
+                            Offset(if (reverse) size.width else size.width - head * .8f, middle), thickness)
+                    }
+                    drawPath(path, color)
+                }
+            })
+        },
+    ) { children, constraints ->
+        val maxLabel = (unit * 8f).dp.roundToPx()
+        val above = children[0].measure(Constraints(maxWidth = maxLabel))
+        val below = children[1].measure(Constraints(maxWidth = maxLabel))
+        val length = maxOf((unit * 3.15f).dp.roundToPx(), above.width, below.width)
+        val arrow = children[2].measure(Constraints.fixed(length, unit.dp.roundToPx()))
+        val pad = maxOf(above.height, below.height)
+        val height = min(constraints.maxHeight, pad * 2 + arrow.height)
+        layout(length, height) {
+            val top = (height - arrow.height) / 2
+            above.placeRelative((length - above.width) / 2, top - above.height)
+            arrow.placeRelative(0, top)
+            below.placeRelative((length - below.width) / 2, top + arrow.height)
         }
-        drawPath(head, color)
     }
 }
 

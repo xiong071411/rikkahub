@@ -193,6 +193,80 @@ class ChemicalStructureSpecTest {
         assertTrue(runCatching { buildChemicalMoleculeDiagram(invalidSmiles!!.reactants.single()) }.isFailure)
     }
 
+    @Test
+    fun convertsCommonReagentsAndCarbonChainsWithoutExpandingHydrogens() {
+        fun draw(s: String) = buildChemicalMoleculeDiagram(ChemicalMoleculeSpec(s, null))
+        for ((input, value) in mapOf(
+            "O" to "H₂O", "BrBr" to "Br₂", "Br" to "HBr", "CC(=O)O" to "C₂H₄O₂",
+            "[OH-]" to "OH⁻", "[Na+]" to "Na⁺",
+        )) {
+            assertEquals(input, value, draw(input).molecularFormula())
+        }
+        for ((input, value) in mapOf(
+            "CCO" to "CH₃CH₂OH", "CC=O" to "CH₃CHO", "CC(=O)O" to "CH₃COOH",
+            "CC(C)(C)O" to "(CH₃)₃COH", "CCCCCC" to "CH₃(CH₂)₄CH₃",
+            "C=C" to "CH₂=CH₂", "CC#C" to "CH₃C≡CH", "CC(=O)OC" to "CH₃COOCH₃",
+        )) {
+            assertEquals(input, value, draw(input).structuralFormula())
+        }
+        assertNull(draw("c1ccccc1").structuralFormula())
+    }
+
+    @Test
+    fun oldBromineReactionCombinesOnlyIdenticalParticipantsAndKeepsRings() {
+        val reaction = requireNotNull(ChemicalStructureSpec.fromJson(
+            """{"version":2,"type":"reaction","reactants":[{"smiles":"Oc1ccccc1","display":"expanded"},{"smiles":"BrBr"},{"smiles":"BrBr"},{"smiles":"BrBr"}],"products":[{"smiles":"Oc1c(Br)cc(Br)cc1Br","display":"expanded"},{"smiles":"Br"},{"smiles":"Br"},{"smiles":"Br"}],"conditions":"浓溴水，取代反应"}""",
+        ))
+        assertEquals(listOf(1, 3), reaction.reactants.map { it.coefficient })
+        assertEquals(listOf(1, 3), reaction.products.map { it.coefficient })
+        assertEquals(listOf("expanded", "formula", "expanded", "formula"),
+            (reaction.reactants + reaction.products).map {
+                buildChemicalMoleculeDiagram(it).effectiveMode(it, "auto", true, false)
+            })
+        val phenol = reaction.reactants[0].copy(display = "auto")
+        assertEquals("skeletal", buildChemicalMoleculeDiagram(phenol).effectiveMode(phenol, "auto", true, false))
+    }
+
+    @Test
+    fun mapsAreLocalToEachParticipantAndAnnotationsFollowRotation() {
+        val reaction = requireNotNull(ChemicalStructureSpec.fromJson(
+            """{"version":2,"type":"reaction","reactants":[{"smiles":"C[CH:1]=[O:2]","display":"expanded","highlight":[1,2],"annotations":[{"type":"zoom","atoms":[1,2],"text":"醛基"},{"type":"bond","atoms":[1,2],"color":"orange"}]},{"smiles":"BrBr"},{"smiles":"O"}],"products":[{"smiles":"C[C:1](=[O:2])[OH:3]","display":"structural"},{"smiles":"Br","coefficient":2,"display":"formula"}],"arrow":"⇌","below":"条件"}""",
+        ))
+        assertEquals("equilibrium", reaction.arrow)
+        assertEquals("条件", reaction.below)
+        assertEquals("CH₃COOH", buildChemicalMoleculeDiagram(reaction.products[0]).formulaText("structural"))
+        val source = reaction.reactants.first()
+        val graph = buildChemicalMoleculeDiagram(source)
+        assertEquals(setOf(1, 2), source.highlight)
+        assertEquals(listOf(3, 1, 2), graph.atomIds())
+        for (rotation in listOf(0, 90, 270)) {
+            val view = graph.teachingView("condensed", emptySet(), false, source.highlight, rotation)
+            val marked = view.annotated(source.annotations)
+            val detail = requireNotNull(marked.detail)
+            val selected = marked.diagram.atoms.filter { it.mapId in source.highlight }
+            assertEquals(2, selected.size)
+            assertTrue(selected.all { it.x in detail.x..(detail.x + detail.width) && it.y in detail.y..(detail.y + detail.height) })
+            assertNotNull(marked.detailDiagram())
+            assertTrue(marked.diagram.primitives.size > view.primitives.size)
+            assertEquals(view, view.annotated(emptyList()).diagram)
+        }
+    }
+
+    @Test
+    fun preservesIndependentModesAndFreeDrawingOnTheChemistryCanvas() {
+        val parsed = requireNotNull(ChemicalStructureSpec.fromJson(
+            """{"version":2,"type":"reaction","reactants":[{"smiles":"[CH2:1]=[CH2:2]","display":"expanded","highlight":[1,2]},{"smiles":"[Br:3][Br:4]","display":"formula"}],"products":[{"smiles":"[Br:3][CH2:1][CH2:2][Br:4]","display":"condensed","highlight":[3,4],"state":"↓"}],"arrow":"=","overlay":{"width":120,"height":100,"elements":[{"type":"text","at":[30,10],"text":"加成"}]}}""",
+        ))
+        assertEquals("equals", parsed.arrow)
+        assertEquals(1, parsed.overlay?.elements?.size)
+        assertEquals("↓", parsed.products.single().state)
+        assertEquals(setOf(3, 4), parsed.products.single().highlight)
+        assertEquals("formula", parsed.reactants.last().display)
+        assertNull(ChemicalStructureSpec.fromJson(
+            """{"version":2,"type":"reaction","reactants":[{"smiles":"Br","coefficient":-1}],"products":[{"smiles":"O"}]}""",
+        ))
+    }
+
     private fun primitiveColor(primitive: ChemicalDrawPrimitive): Int = when (primitive) {
         is ChemicalDrawPrimitive.Line -> primitive.color
         is ChemicalDrawPrimitive.Polygon -> primitive.color

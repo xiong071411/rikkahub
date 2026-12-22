@@ -24,8 +24,9 @@ internal fun ChemicalMoleculeDiagram.teachingView(
 ): ChemicalMoleculeDiagram {
     if (mode == "original") return this
     if (repeatBounds != null) return linearRepeatUnit()
-    val full = mode == "expanded" || (mode != "condensed" && atoms.count { it.symbol != "H" } <= 6)
-    val straight = atoms.size <= 6 && bonds.size == atoms.size - 1 && bonds.all {
+    val skeletal = mode == "skeletal" && atoms.size > 1
+    val full = mode == "expanded" || (mode == "auto" && atoms.count { it.symbol != "H" } <= 6)
+    val straight = !skeletal && atoms.size <= 6 && bonds.size == atoms.size - 1 && bonds.all {
         abs(it.start - it.end) == 1 && it.stereo == ChemicalBondStereo.NONE
     } && (atoms.size <= 2 || bonds.all { it.order == 1 })
     val length = bonds.map {
@@ -41,7 +42,11 @@ internal fun ChemicalMoleculeDiagram.teachingView(
     val edges = bonds.toMutableList()
     val labels = atoms.mapIndexed { i, atom ->
         val open = full.xor(i in expanded)
-        if (open) atom.fullLabel else atom.shortLabel
+        when {
+            open -> atom.fullLabel
+            skeletal && atom.symbol == "C" && atom.fullLabel == "C" && atom.hydrogens < 4 -> ""
+            else -> atom.shortLabel
+        }
     }.toMutableList()
     atoms.forEachIndexed { i, atom ->
         if (!full.xor(i in expanded)) return@forEachIndexed
@@ -84,7 +89,7 @@ internal fun ChemicalMoleculeDiagram.teachingView(
         val b = coords[edge.end]
         val d = (b - a) / (b - a).getDistance().coerceAtLeast(.01f)
         val n = Offset(-d.y, d.x)
-        fun gap(index: Int) = 11f + abs(d.x) * (labels[index].length - 1) * 5f
+        fun gap(index: Int) = if (labels[index].isEmpty()) 0f else 11f + abs(d.x) * (labels[index].length - 1) * 5f
         val start = a + d * gap(edge.start)
         val end = b - d * gap(edge.end)
         when (edge.stereo) {
@@ -99,16 +104,21 @@ internal fun ChemicalMoleculeDiagram.teachingView(
             }
         }
     }
+    val ids = atomIds()
     val displayAtoms = coords.mapIndexed { i, p ->
         val atom = atoms.getOrNull(i) ?: ChemicalDiagramAtom(0f,0f,"H",symbol = "H")
-        val id = atom.mapId.takeIf { it > 0 } ?: (i + 1)
+        val id = ids.getOrNull(i) ?: 0
         val active = i < atoms.size && (id in highlight || i in expanded)
         val accent = 0xFF2084CD.toInt()
-        ink.add(ChemicalDrawPrimitive.Text(p.x, p.y, labels[i], if (active) accent else 0, 19f))
+        if (labels[i].isNotEmpty()) {
+            ink.add(ChemicalDrawPrimitive.Text(p.x, p.y, labels[i], if (active) accent else 0, 19f))
+        } else if (active) {
+            ink.add(ChemicalDrawPrimitive.Circle(p.x, p.y, 11f, accent))
+        }
         if (numbered && i < atoms.size && atom.symbol != "H") {
             ink.add(ChemicalDrawPrimitive.Text(p.x + 11f, p.y - 14f, id.toString(), accent, 12f))
         }
-        atom.copy(x = p.x, y = p.y, label = labels[i])
+        atom.copy(x = p.x, y = p.y, label = labels[i], mapId = id)
     }
     return copy(atoms = displayAtoms, bonds = edges, primitives = ink,
         width = coords.maxOf { it.x } + 32f, height = coords.maxOf { it.y } + 32f)

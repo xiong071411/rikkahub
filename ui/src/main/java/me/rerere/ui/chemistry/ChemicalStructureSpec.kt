@@ -22,6 +22,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
+import me.rerere.ui.diagrams.VisualDiagramSpec
 import java.nio.charset.StandardCharsets
 import java.util.ArrayDeque
 import kotlin.math.abs
@@ -35,7 +36,7 @@ import kotlin.math.sqrt
 private const val MAX_SPEC_LENGTH = 8192
 private const val MAX_SMILES_LENGTH = 512
 private const val MAX_ATOMS = 80
-private const val MAX_MOLECULES_PER_SIDE = 4
+private const val MAX_MOLECULES_PER_SIDE = 8
 private const val DEPICT_VIEW_WIDTH = 960.0
 private const val DEPICT_VIEW_HEIGHT = 720.0
 private const val DEPICT_MARGIN = 20.0
@@ -60,12 +61,27 @@ enum class ChemicalStructureType {
     POLYMER,
 }
 
-@Immutable
+data class ChemicalAnnotation(
+    val type: String,
+    val atoms: List<Int>,
+    val text: String,
+    val color: String,
+    val dashed: Boolean,
+)
+
 data class ChemicalMoleculeSpec(
     val smiles: String,
     val label: String?,
     val leftContinuationAtom: Int? = null,
     val rightContinuationAtom: Int? = null,
+    val display: String = "auto",
+    val coefficient: Int = 1,
+    val state: String? = null,
+    val highlight: Set<Int> = emptySet(),
+    val numbered: Boolean = false,
+    val rotation: Int = 0,
+    val annotations: List<ChemicalAnnotation> = emptyList(),
+    val overlay: VisualDiagramSpec? = null,
 )
 
 @Immutable
@@ -80,6 +96,9 @@ data class ChemicalStructureSpec(
     val numbered: Boolean = false,
     val highlight: Set<Int> = emptySet(),
     val rotation: Int = 0,
+    val arrow: String = "forward",
+    val below: String? = null,
+    val overlay: VisualDiagramSpec? = null,
 ) {
     companion object {
         /** Parses the bounded JSON format used by `chemical-structure` Markdown fences. */
@@ -87,19 +106,18 @@ data class ChemicalStructureSpec(
             require(source.length <= MAX_SPEC_LENGTH)
             val root = Json.parseToJsonElement(source) as? JsonObject ?: error("Expected an object")
             require(root["version"]?.let(::integer) in listOf(1, 2))
-            val name = root.string("name")?.trim()?.take(80)?.takeIf { it.isNotEmpty() }
+            val name = (root.string("name") ?: root.string("title"))?.trim()?.take(80)?.takeIf { it.isNotEmpty() }
             when (root.string("type")) {
                 "molecule" -> {
-                    val smiles = root.string("smiles")?.let(::parseSmiles).orEmpty()
-                    require(smiles.isNotEmpty())
+                    val molecule = root.parseMolecule()
                     ChemicalStructureSpec(
                         type = ChemicalStructureType.MOLECULE,
                         name = name,
-                        reactants = listOf(ChemicalMoleculeSpec(smiles, null)),
-                        display = root.string("display") ?: "auto",
-                        numbered = root["numbered"] == JsonPrimitive(true),
-                        highlight = (root["highlight"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.intOrNull }?.toSet().orEmpty(),
-                        rotation = (root["rotation"] as? JsonPrimitive)?.intOrNull?.rem(360) ?: 0,
+                        reactants = listOf(molecule),
+                        display = molecule.display,
+                        numbered = molecule.numbered,
+                        highlight = molecule.highlight,
+                        rotation = molecule.rotation,
                         products = emptyList(),
                         conditions = null,
                     )
@@ -115,6 +133,16 @@ data class ChemicalStructureSpec(
                         name = name,
                         reactants = reactants,
                         products = products,
+                        display = root.displayMode(),
+                        numbered = root["numbered"] == JsonPrimitive(true),
+                        overlay = root.overlay(),
+                        arrow = when (root.string("arrow")) {
+                            "⇌", "equilibrium", "reversible" -> "equilibrium"
+                            "=", "＝", "equals" -> "equals"
+                            "←", "reverse" -> "reverse"
+                            else -> "forward"
+                        },
+                        below = root.string("below")?.trim()?.take(80)?.takeIf { it.isNotEmpty() },
                         conditions = root.string("conditions")?.trim()?.take(160)?.takeIf { it.isNotEmpty() },
                     )
                 }
@@ -147,6 +175,8 @@ data class ChemicalDiagramAtom(
     val y: Float,
     val label: String?,
     val symbol: String = "",
+    val charge: Int = 0,
+    val isotope: Int = 0,
     val hydrogens: Int = 0,
     val mapId: Int = 0,
     val fullLabel: String = "",
@@ -233,7 +263,10 @@ internal fun buildChemicalMoleculeDiagram(spec: ChemicalMoleculeSpec): ChemicalM
     repeatLeft?.let { require(parsedMolecule.getAllConnAtoms(it) == 1) }
     repeatRight?.let { require(parsedMolecule.getAllConnAtoms(it) == 1) }
 
-    val molecule = arrangeReadableCoordinates(parsedMolecule, spec.smiles, isPolymer = repeatLeft != null)
+    // 映射号和按顺序绑定的标注必须跟随原子，不能用会重新编号的规范 SMILES 或 BFS 副本。
+    val preserveOrder = spec.annotations.isNotEmpty() || spec.highlight.isNotEmpty() ||
+        (0 until parsedMolecule.allAtoms).any { parsedMolecule.getAtomMapNo(it) != 0 }
+    val molecule = arrangeReadableCoordinates(parsedMolecule, spec.smiles, isPolymer = repeatLeft != null || preserveOrder)
     // 重置为中性色并清理显式原子染色，避免外部输入带入杂色
     molecule.setMoleculeColor(Molecule.cMoleculeColorNeutral)
     molecule.removeAtomColors()
@@ -245,6 +278,8 @@ internal fun buildChemicalMoleculeDiagram(spec: ChemicalMoleculeSpec): ChemicalM
             x = molecule.getAtomX(atom).toFloat().also { require(it.isFinite()) },
             y = molecule.getAtomY(atom).toFloat().also { require(it.isFinite()) },
             symbol = symbol,
+            charge = molecule.getAtomCharge(atom),
+            isotope = molecule.getAtomMass(atom),
             hydrogens = molecule.getImplicitHydrogens(atom).coerceAtLeast(0),
             mapId = molecule.getAtomMapNo(atom),
             fullLabel = atomLabel(symbol, molecule.getAtomMass(atom).takeIf { it > 0 }, molecule.getAtomCharge(atom), 0, 0) ?: symbol,
@@ -1057,7 +1092,7 @@ private fun atomLabel(
     }
 }
 
-private fun subscriptNumber(value: Int): String = value.toString().map { digit ->
+internal fun subscriptNumber(value: Int): String = value.toString().map { digit ->
     when (digit) {
         '0' -> '\u2080'
         '1' -> '\u2081'
@@ -1072,8 +1107,8 @@ private fun subscriptNumber(value: Int): String = value.toString().map { digit -
     }
 }.joinToString("")
 
-private fun superscriptCharge(charge: Int): String {
-    val sign = if (charge > 0) "+" else "−"
+internal fun superscriptCharge(charge: Int): String {
+    val sign = if (charge > 0) "⁺" else "⁻"
     val magnitude = kotlin.math.abs(charge)
     return if (magnitude == 1) sign else magnitude.toString().map { digit ->
         when (digit) {
@@ -1098,16 +1133,54 @@ private fun parseSmiles(source: String): String {
     return smiles
 }
 
+private fun JsonObject.displayMode() = string("display")?.takeIf {
+    it in setOf("expanded", "condensed", "structural", "formula", "skeletal", "original")
+} ?: "auto"
+
+private fun JsonObject.overlay(): VisualDiagramSpec? {
+    val layer = this["overlay"] as? JsonObject ?: takeIf { "elements" in it } ?: return null
+    val json = if ("version" in layer) layer else JsonObject(layer + ("version" to JsonPrimitive(2)))
+    return VisualDiagramSpec.fromJson(json.toString())
+}
+
+private fun JsonObject.atomIds(key: String) = (this[key] as? JsonArray)?.mapNotNull {
+    (it as? JsonPrimitive)?.intOrNull?.takeIf { id -> id in 1..9999 }
+}?.distinct()?.take(MAX_ATOMS).orEmpty()
+
+private fun JsonObject.parseMolecule(): ChemicalMoleculeSpec {
+    val annotations = (this["annotations"] as? JsonArray)?.take(12)?.mapNotNull { value ->
+        val a = value as? JsonObject ?: return@mapNotNull null
+        val type = a.string("type") ?: return@mapNotNull null
+        val ids = a.atomIds("atoms")
+        if (type !in setOf("circle", "box", "arrow", "text", "bond", "zoom") || ids.isEmpty()) return@mapNotNull null
+        ChemicalAnnotation(type, ids, a.string("text")?.trim()?.take(24).orEmpty(),
+            a.string("color") ?: "blue", a["dashed"] == JsonPrimitive(true))
+    }.orEmpty()
+    return ChemicalMoleculeSpec(
+        smiles = string("smiles")?.let(::parseSmiles) ?: error("Missing SMILES"),
+        label = string("label")?.trim()?.take(64)?.takeIf { it.isNotEmpty() },
+        display = displayMode(),
+        coefficient = if ("coefficient" in this) requireNotNull(int("coefficient")?.takeIf { it in 1..999 }) else 1,
+        state = string("state")?.takeIf { it in setOf("↓", "↑", "s", "l", "g", "aq") },
+        highlight = atomIds("highlight").toSet(),
+        numbered = this["numbered"] == JsonPrimitive(true),
+        rotation = (int("rotation") ?: 0) % 360,
+        annotations = annotations,
+        overlay = overlay(),
+    )
+}
+
 private fun parseMoleculeArray(element: JsonElement): List<ChemicalMoleculeSpec> {
     val array = element as? JsonArray ?: error("Expected a molecule array")
     require(array.isNotEmpty() && array.size <= MAX_MOLECULES_PER_SIDE)
-    return array.map { moleculeElement ->
-        val molecule = moleculeElement as? JsonObject ?: error("Expected a molecule object")
-        ChemicalMoleculeSpec(
-            smiles = molecule.string("smiles")?.let(::parseSmiles) ?: error("Missing SMILES"),
-            label = molecule.string("label")?.trim()?.take(64)?.takeIf { it.isNotEmpty() },
-        )
+    // 兼容历史反应图。仅合并同侧、结构与标注完全相同的项，保留映射不同的分子。
+    val result = linkedMapOf<ChemicalMoleculeSpec, Int>()
+    for (value in array) {
+        val molecule = (value as? JsonObject ?: error("Expected a molecule object")).parseMolecule()
+        val key = molecule.copy(coefficient = 1)
+        result[key] = result.getOrDefault(key, 0) + molecule.coefficient
     }
+    return result.map { (item, count) -> item.copy(coefficient = count) }
 }
 
 private fun JsonObject.string(key: String): String? =

@@ -222,7 +222,7 @@ private fun pointInPolygon(point: Offset, polygon: List<Offset>): Boolean {
 }
 
 @Composable
-private fun VisualDiagramCanvas(
+internal fun VisualDiagramCanvas(
     spec: VisualDiagramSpec,
     canvasSurface: Color,
     modifier: Modifier,

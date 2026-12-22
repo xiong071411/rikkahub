@@ -191,9 +191,12 @@ fun MarkdownBlock(
                 ) {
                     Text("正在绘图…")
                 } else if (isVisualDiagram) {
-                    val spec = remember(block.code) { VisualDiagramSpec.fromJson(block.code) }
+                    // 带教学图层的化学结构也有 elements，先解析其化学主体，避免只显示标注。
                     val chemistry = remember(block.code, enableChemicalStructureRendering) {
-                        if (enableChemicalStructureRendering && spec == null) ChemicalStructureSpec.fromJson(block.code) else null
+                        if (enableChemicalStructureRendering) ChemicalStructureSpec.fromJson(block.code) else null
+                    }
+                    val spec = remember(block.code, chemistry) {
+                        if (chemistry == null) VisualDiagramSpec.fromJson(block.code) else null
                     }
                     if (spec != null) {
                         VisualDiagramCard(spec = spec, modifier = Modifier.fillMaxWidth())
