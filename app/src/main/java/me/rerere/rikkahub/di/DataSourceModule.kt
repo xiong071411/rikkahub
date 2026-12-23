@@ -39,6 +39,7 @@ import me.rerere.rikkahub.data.remote.SponsorAPI
 import me.rerere.rikkahub.data.sync.BackupManager
 import me.rerere.rikkahub.data.sync.S3Sync
 import me.rerere.rikkahub.data.sync.webdav.WebDavSync
+import me.rerere.rikkahub.diagnostics.PerformanceTrace
 import me.rerere.rikkahub.service.memoryDreamKeepAlive
 import me.rerere.rikkahub.ui.hooks.readBooleanPreference
 import me.rerere.search.SearchService
@@ -240,6 +241,7 @@ val dataSourceModule = module {
                 }
 
                 val originalRequest = chain.request()
+                PerformanceTrace.active?.request(originalRequest.url.encodedPath)
                 val requestBuilder = originalRequest.newBuilder()
                     .addHeader(HttpHeaders.AcceptLanguage, acceptLang)
 

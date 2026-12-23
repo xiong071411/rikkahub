@@ -78,6 +78,8 @@ import me.rerere.rikkahub.data.sync.v2.SyncCoverageStore
 import me.rerere.rikkahub.data.sync.v2.SyncLocalFastCache
 import me.rerere.rikkahub.data.sync.v2.SyncMutationRecorder
 import me.rerere.rikkahub.data.sync.v2.SyncSettingsContract
+import me.rerere.rikkahub.diagnostics.PerformanceTrace
+import me.rerere.rikkahub.diagnostics.SyncStage
 import me.rerere.rikkahub.service.ChatService
 import me.rerere.rikkahub.ui.theme.CustomTheme
 import me.rerere.rikkahub.utils.JsonInstant
@@ -717,6 +719,7 @@ class IncrementalSyncEngine(
                 _syncWarnings.value = emptyList()
                 _syncStatusMessage.value = "准备同步..."
                 try {
+                    PerformanceTrace.sync(SyncStage.HANDSHAKE)
                     val (baseUrl, token) = validateConfigOrThrow(config)
                     val clientDeviceId = getOrCreateClientDeviceId(config)
                     val clientDeviceName = resolveDeviceName(config)
@@ -789,6 +792,7 @@ class IncrementalSyncEngine(
                         rewindForMissingSyncedConversations(cursor, isReconciled)
                     cursor = missingConversationReplay.cursor
 
+                    PerformanceTrace.sync(SyncStage.PREPARE)
                     reportProgress("正在检查工作区凭据...")
                     coverage?.refreshAvailability()
                     val sshWorkspaceIds = resolveSshWorkspaceIds()
@@ -805,6 +809,7 @@ class IncrementalSyncEngine(
 
                     if (!isReconciled || cursor == 0L) {
                         // ---- 首次 V2 基线对账模式（兼容 V1 老用户无损平滑升级与新设备首次全量拉取） ----
+                        PerformanceTrace.sync(SyncStage.BASELINE)
                         reportProgress("正在执行 Sync V2 首次基线对账...")
                         val reconcileStats = pullAndReconcileInitialBaseline(
                             baseUrl = baseUrl,
@@ -825,6 +830,7 @@ class IncrementalSyncEngine(
                         scannedAllLocalInThisRun = true
 
                         // 对账完成后，扫描本地独有的实体（如服务端尚不存在的新会话、生图节点与生图记录）入队待推
+                        PerformanceTrace.sync(SyncStage.SCAN)
                         reportProgress("正在扫描本地独有对话与创作记录...")
                         val dirtyTrackerReady = fastCache.isSupported &&
                             syncV2Dao.getMetaValue(META_DIRTY_TRACKER_SEEDED) == "1"
@@ -841,6 +847,7 @@ class IncrementalSyncEngine(
                     } else {
                         // ---- 常规 Sync V2 增量同步模式 ----
                         // Step 0b: 在拉取前先把本地变更固化进 sync_outbox，保留各自的旧 baseRevision
+                        PerformanceTrace.sync(SyncStage.SCAN)
                         reportProgress("正在检查本地未同步变更...")
                         val dirtyTrackerReady = fastCache.isSupported &&
                             syncV2Dao.getMetaValue(META_DIRTY_TRACKER_SEEDED) == "1"
@@ -861,6 +868,7 @@ class IncrementalSyncEngine(
 
                         // Step 1: 锁定 upper_bound_revision 分页拉取云端增量
                         if (serverInfo.current_revision > cursor) {
+                            PerformanceTrace.sync(SyncStage.PULL)
                             reportProgress("正在分页拉取云端增量修订...")
                             val pullStats = pullIncrementalChanges(
                                 baseUrl = baseUrl,
@@ -875,6 +883,7 @@ class IncrementalSyncEngine(
                             if (pullStats.resetRequired) {
                                 // 服务端修订日志已被裁剪，自动回退做一次无损全量对账
                                 logWarn("Server requested cursor reset, running baseline reconciliation")
+                                PerformanceTrace.sync(SyncStage.BASELINE)
                                 val rec = pullAndReconcileInitialBaseline(
                                     baseUrl = baseUrl,
                                     token = token,
@@ -892,6 +901,7 @@ class IncrementalSyncEngine(
                                 referencedRemoteFiles.addAll(rec.referencedFiles)
                                 cursor = rec.newCursor
                                 scannedAllLocalInThisRun = true
+                                PerformanceTrace.sync(SyncStage.SCAN)
                                 val resetDiff = enqueueLocalDiffIntoOutbox(
                                     includeRoomEntities = true,
                                     useFastDirtyPath = false,
@@ -910,6 +920,7 @@ class IncrementalSyncEngine(
                     }
 
                     // Step 2: 按外键拓扑顺序分批推送本地 sync_outbox
+                    PerformanceTrace.sync(SyncStage.PUSH)
                     val outboxEntries = syncV2Dao.getAllOutboxOrdered()
                         .filterNot { isUnavailable(it.entityType, it.entityId) }
                         .sortedWith(compareBy({ entityPushPriority[it.entityType] ?: 99 }, { it.id }))
@@ -943,6 +954,7 @@ class IncrementalSyncEngine(
                         }
 
                         // Push 后如果 cursor 和最新 revision 之间没有穿插其他设备的变更，顺带对齐一次增量游标
+                        PerformanceTrace.sync(SyncStage.PULL)
                         val finalPull = pullIncrementalChanges(
                             baseUrl = baseUrl,
                             token = token,
@@ -961,6 +973,7 @@ class IncrementalSyncEngine(
                     }
 
                     // Step 3: 附件校验、上传与原子下载（含断点重试队列 sync_file_queue、7 天窗口与按需拉取策略）
+                    PerformanceTrace.sync(SyncStage.FILES)
                     val conflictsBeforeFiles = syncV2Dao.getUnresolvedConflicts().size
                     val needFullAttachmentScan = !scannedAllLocalInThisRun &&
                         syncV2Dao.getMetaValue(META_ATTACHMENT_BASELINE_SCANNED) != "1"
@@ -980,6 +993,7 @@ class IncrementalSyncEngine(
                     val deferredOnDemandFilesCount = attachmentOutcome.deferredOnDemandFiles
                     syncV2Dao.upsertMeta(SyncMetaEntity(META_ATTACHMENT_BASELINE_SCANNED, "1"))
 
+                    PerformanceTrace.sync(SyncStage.SAVE)
                     val unresolvedAfterFiles = syncV2Dao.getUnresolvedConflicts().size
                     conflictsCount += (unresolvedAfterFiles - conflictsBeforeFiles).coerceAtLeast(0)
                     val pendingFiles = syncV2Dao.getAllFileQueue().size
@@ -1030,6 +1044,7 @@ class IncrementalSyncEngine(
                         warnings = warnings,
                     )
                 } finally {
+                    PerformanceTrace.sync(null)
                     _isSyncing.value = false
                 }
             }
@@ -2958,6 +2973,7 @@ class IncrementalSyncEngine(
         }
 
         // 2. 逐个上传服务端缺失附件
+        PerformanceTrace.sync(SyncStage.UPLOAD)
         val uploadList = missingOnServer.filter { AttachmentPathNormalizer.isManagedRelativePath(it) }
         uploadList.forEachIndexed { idx, relPath ->
             val file = File(localFilesDir, relPath)
@@ -3032,6 +3048,7 @@ class IncrementalSyncEngine(
         }
 
         // 3. 逐个原子下载本地缺失附件（支持 全部自动同步 / 仅同步近7天 / 仅按需拉取 三种本机策略；头像/字体/技能始终自动同步）
+        PerformanceTrace.sync(SyncStage.DOWNLOAD)
         val downloadQueue = syncV2Dao.getFileQueueByDirection("download")
         val skippedOldRelPaths = HashSet<String>()
         val deferredOnDemandRelPaths = HashSet<String>()
@@ -3136,6 +3153,7 @@ class IncrementalSyncEngine(
         }
 
         fastCache.upsertFileCacheBatch(pendingCacheWrites.values)
+        PerformanceTrace.sync(SyncStage.INSTALL)
         coverage?.materializeResources()
         return AttachmentSyncOutcome(
             syncedFiles = syncedCount,

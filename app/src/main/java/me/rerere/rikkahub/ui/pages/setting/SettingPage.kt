@@ -320,6 +320,12 @@ fun SettingPage(vm: SettingVM = koinViewModel()) {
                         headlineContent = { Text(stringResource(R.string.setting_page_data_backup)) },
                     )
                     item(
+                        onClick = { navController.navigate(Screen.Performance) },
+                        leadingContent = { CardGroupIcon(HugeIcons.SmartPhone01, containerColor = containerColor, contentColor = contentColor) },
+                        headlineContent = { Text("性能诊断") },
+                        supportingContent = { Text("记录卡顿、内存和网络活动，导出或上传报告") },
+                    )
+                    item(
                         onClick = { navController.navigate(Screen.SettingFiles) },
                         leadingContent = { CardGroupIcon(HugeIcons.ImageUpload, containerColor = containerColor, contentColor = contentColor) },
                         supportingContent = {
