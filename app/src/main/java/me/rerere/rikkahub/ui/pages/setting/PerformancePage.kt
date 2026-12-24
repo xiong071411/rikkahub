@@ -36,6 +36,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.data.datastore.devicePerformanceMode
 import me.rerere.rikkahub.diagnostics.DiagnosticReport
 import me.rerere.rikkahub.diagnostics.PerformanceService
 import me.rerere.rikkahub.diagnostics.ReportUploadError
@@ -44,6 +45,8 @@ import me.rerere.rikkahub.diagnostics.uploadEndpoint
 import me.rerere.rikkahub.diagnostics.uploadReport
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.components.ui.CardGroup
+import me.rerere.rikkahub.ui.components.ui.switchItem
+import me.rerere.rikkahub.ui.context.LocalPerformanceMode
 import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.ui.theme.CustomColors
 import me.rerere.ui.toast.ToastType
@@ -64,6 +67,8 @@ fun PerformancePage() {
     val settings by koinInject<SettingsStore>().settingsFlow.collectAsStateWithLifecycle()
     val config = settings.syncServerConfig
     val endpoint = remember(config.serverUrl, config.authToken) { uploadEndpoint(config) }
+    val performanceMode = LocalPerformanceMode.current
+    var savingMode by remember { mutableStateOf(false) }
     val state by PerformanceService.status.collectAsStateWithLifecycle()
     val store = remember(context) { context.diagnosticReports() }
     var reports by remember { mutableStateOf(emptyList<DiagnosticReport>()) }
@@ -110,7 +115,7 @@ fun PerformancePage() {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("性能诊断") },
+                title = { Text("性能模式与诊断") },
                 navigationIcon = { BackButton() },
                 colors = CustomColors.topBarColors,
             )
@@ -122,6 +127,30 @@ fun PerformancePage() {
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             CardGroup {
+                switchItem(
+                    checked = performanceMode,
+                    enabled = !savingMode,
+                    headlineContent = { Text("性能模式") },
+                    supportingContent = {
+                        Text("减少动画和模糊效果，降低生成时的刷新频率。仅保存在本机，不参与云同步。")
+                    },
+                    onCheckedChange = { enabled ->
+                        savingMode = true
+                        scope.launch {
+                            try {
+                                devicePerformanceMode.save(context.noBackupFilesDir, enabled)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                toaster.show("无法保存性能模式，请重试", ToastType.Error)
+                            } finally {
+                                savingMode = false
+                            }
+                        }
+                    },
+                )
+            }
+            CardGroup(title = { Text("性能诊断") }) {
                 formItem(headlineContent = {
                     Text(
                         if (state.recording) "正在记录" else "本机性能记录",

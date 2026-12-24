@@ -73,6 +73,7 @@ import me.rerere.ui.toast.rememberToasterState
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.data.datastore.devicePerformanceMode
 import me.rerere.rikkahub.data.db.DatabaseMigrationTracker
 import me.rerere.rikkahub.data.db.MigrationState
 import me.rerere.rikkahub.data.event.AppEvent
@@ -85,6 +86,7 @@ import me.rerere.rikkahub.ui.components.ui.TTSController
 import me.rerere.rikkahub.ui.context.LocalASRState
 import me.rerere.rikkahub.ui.context.LocalAttachmentHydrationManager
 import me.rerere.rikkahub.ui.context.LocalNavController
+import me.rerere.rikkahub.ui.context.LocalPerformanceMode
 import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.ui.context.LocalSharedTransitionScope
 import me.rerere.rikkahub.ui.context.LocalTTSState
@@ -244,6 +246,7 @@ class RouteActivity : ComponentActivity() {
         lifecycleScope.launch {
             val loadError = settingsStore.awaitInitialLoad().exceptionOrNull()
             if (loadError == null) {
+                devicePerformanceMode.load(noBackupFilesDir)
                 showAppContent()
             } else {
                 Log.e(TAG, "Settings could not be loaded", loadError)
@@ -393,6 +396,7 @@ class RouteActivity : ComponentActivity() {
     fun AppRoutes() {
         val toastState = rememberToasterState()
         val settings by settingsStore.settingsFlow.collectAsStateWithLifecycle()
+        val performanceMode by devicePerformanceMode.enabled.collectAsStateWithLifecycle()
         val tts = rememberCustomTtsState()
         val asr = rememberCustomAsrState()
         val eventBus = koinInject<AppEventBus>()
@@ -444,6 +448,7 @@ class RouteActivity : ComponentActivity() {
                 LocalNavController provides Navigator(backStack),
                 LocalSharedTransitionScope provides this,
                 LocalSettings provides settings,
+                LocalPerformanceMode provides performanceMode,
                 LocalToaster provides toastState,
                 LocalTTSState provides tts,
                 LocalASRState provides asr,
@@ -455,7 +460,7 @@ class RouteActivity : ComponentActivity() {
                         .semantics { testTagsAsResourceId = true }
                         .background(MaterialTheme.colorScheme.background)
                 ) {
-                    val useLightNavTransitions = remember { !Process.is64Bit() || SCALE_FACTOR < 0.99f }
+                    val useLightNavTransitions = performanceMode || !Process.is64Bit() || SCALE_FACTOR < 0.99f
                     NavDisplay(
                         backStack = backStack,
                         entryDecorators = listOf(

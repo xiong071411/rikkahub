@@ -15,6 +15,7 @@ import kotlinx.serialization.json.put
 import me.rerere.ai.core.MessageRole
 import me.rerere.ai.ui.UIMessage
 import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.data.datastore.devicePerformanceMode
 import me.rerere.rikkahub.data.model.Conversation
 import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.data.model.getChatModelOf
@@ -260,7 +261,7 @@ class CloudTurnController(
     suspend fun observe() {
         if (!settings.awaitLoaded().syncServerConfig.isSyncEndpointConfigured) return
         refresh.collectLatest {
-            var after = ""
+            var after = "?delta=true"
             var backoff = 1500L
             while (true) {
                 try {
@@ -270,7 +271,7 @@ class CloudTurnController(
                         finish(before, before.copy(awaitingSync = false, syncError = "", parts = emptyList()))
                         break
                     }
-                    val next = api.request(id, after)
+                    val next = api.request(id, after, previous = before)
                     if (state.value !== before) break
                     if (before.status == "uncertain") {
                         if (next.jobId != before.jobId) break
@@ -282,9 +283,9 @@ class CloudTurnController(
                         break
                     }
                     state.value = next
-                    after = "?jobId=" + next.jobId + "&after=" + next.seq
+                    after = "?delta=true&jobId=" + next.jobId + "&after=" + next.seq
                     backoff = 1500L
-                    delay(350)
+                    delay(if (devicePerformanceMode.enabled.value) 1_200L else 350L)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: CloudRequestRejected) {
@@ -292,6 +293,7 @@ class CloudTurnController(
                     break
                 } catch (e: Exception) {
                     if (!state.value.active) break
+                    after = "?delta=true"
                     state.value = state.value.copy(error = "正在重连云端")
                     delay(backoff)
                     backoff = (backoff * 2).coerceAtMost(30000L)

@@ -70,6 +70,7 @@ import me.rerere.bettertext.text.InlineAlign
 import me.rerere.bettertext.text.InlineMetrics
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
+import me.rerere.rikkahub.ui.context.LocalPerformanceMode
 import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.ui.context.LocalWorkspaceId
 import me.rerere.rikkahub.ui.modifier.onClick
@@ -154,7 +155,9 @@ fun MarkdownBlock(
     streaming: Boolean = false,
     onClickCitation: (String) -> Unit = {}
 ) {
-    val enableLatexRendering = LocalSettings.current.displaySetting.enableLatexRendering
+    // 流式末段会反复布局，等内容固定再恢复完整公式排版。
+    val enableLatexRendering = LocalSettings.current.displaySetting.enableLatexRendering &&
+        (!streaming || !LocalPerformanceMode.current)
     val enableFunctionPlotRendering = LocalSettings.current.displaySetting.enableFunctionPlotRendering
     val enableChemicalStructureRendering = LocalSettings.current.displaySetting.enableChemicalStructureRendering
     val enableQuoteHighlight = LocalSettings.current.displaySetting.enableQuoteHighlight

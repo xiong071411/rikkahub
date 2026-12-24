@@ -115,6 +115,7 @@ import me.rerere.rikkahub.ui.components.ai.completion.WorkspaceCompletionProvide
 import me.rerere.rikkahub.ui.components.ai.rememberChatAttachmentPickerActions
 import me.rerere.rikkahub.ui.components.ui.SyncStatusIndicator
 import me.rerere.rikkahub.ui.context.LocalNavController
+import me.rerere.rikkahub.ui.context.LocalPerformanceMode
 import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.ui.context.Navigator
 import me.rerere.rikkahub.ui.hooks.ChatInputState
@@ -579,7 +580,7 @@ private fun ChatPageContent(
     ) {
         AssistantBackground(
             setting = setting,
-            modifier = if (setting.displaySetting.enableBlurEffect) Modifier.hazeSource(hazeState) else Modifier,
+            modifier = if (setting.displaySetting.enableBlurEffect && !LocalPerformanceMode.current) Modifier.hazeSource(hazeState) else Modifier,
         )
         Scaffold(
             topBar = {

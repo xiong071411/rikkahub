@@ -26,6 +26,13 @@ import kotlin.coroutines.resumeWithException
 import kotlin.uuid.Uuid
 
 @Serializable
+data class CloudPreviewDelta(
+    val baseSeq: Long,
+    val keep: Int,
+    val append: String = "",
+)
+
+@Serializable
 data class CloudTurn(
     val jobId: String = "",
     val status: String = "idle",
@@ -37,12 +44,34 @@ data class CloudTurn(
     val parts: List<UIMessagePart> = emptyList(),
     val warnings: List<String> = emptyList(),
     val error: String = "",
+    val delta: CloudPreviewDelta? = null,
     @Transient val awaitingSync: Boolean = false,
     @Transient val syncError: String = "",
 ) {
     val active get() = status == "running" || status == "waiting"
     val showingReply get() = active || awaitingSync
     val terminal get() = status == "done" || status == "failed" || status == "stopped" || status == "interrupted"
+}
+
+// 只有已收过的同一任务、同一版预览才能复用。协议不匹配时丢弃补丁，下一次请求完整快照。
+internal fun CloudTurn.expandPreview(previous: CloudTurn?): CloudTurn {
+    val patch = delta ?: return this
+    if (previous == null || jobId.isBlank() || jobId != previous.jobId ||
+        nodeId != previous.nodeId || messageId != previous.messageId ||
+        patch.baseSeq != previous.seq || seq < patch.baseSeq || patch.keep !in 0..previous.parts.size
+    ) throw IOException("云端预览版本已改变")
+
+    val merged = previous.parts.take(patch.keep).toMutableList()
+    if (patch.append.isNotEmpty()) {
+        val part = when (val last = merged.lastOrNull()) {
+            is UIMessagePart.Text -> last.copy(text = last.text + patch.append)
+            is UIMessagePart.Reasoning -> last.copy(reasoning = last.reasoning + patch.append)
+            else -> throw IOException("云端预览类型已改变")
+        }
+        merged[merged.lastIndex] = part
+    }
+    merged.addAll(parts)
+    return copy(parts = merged, delta = null)
 }
 
 internal class CloudRequestRejected(message: String) : IOException(message)
@@ -61,7 +90,12 @@ internal class CloudApi(
     }
 
     // 只有前台聊天页会挂起等待下一次变更。页面不可见时立即取消网络请求。
-    suspend fun request(id: Uuid, path: String = "", body: JsonObject? = null): CloudTurn =
+    suspend fun request(
+        id: Uuid,
+        path: String = "",
+        body: JsonObject? = null,
+        previous: CloudTurn? = null,
+    ): CloudTurn =
         withContext(Dispatchers.IO) {
             val cfg = settings.awaitLoaded().syncServerConfig
             check(cfg.isSyncEndpointConfigured) { "请先配置增量同步服务" }
@@ -90,7 +124,7 @@ internal class CloudApi(
                                     }
                                     throw IOException(message)
                                 }
-                                cont.resume(JsonInstant.decodeFromString<CloudTurn>(data))
+                                cont.resume(JsonInstant.decodeFromString<CloudTurn>(data).expandPreview(previous))
                             }
                         } catch (e: Exception) {
                             cont.resumeWithException(e)

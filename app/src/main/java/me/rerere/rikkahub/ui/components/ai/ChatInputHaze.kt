@@ -19,6 +19,7 @@ import dev.chrisbanes.haze.glass.hazeGlass
 import dev.chrisbanes.haze.glass.material3.material3
 import me.rerere.rikkahub.data.datastore.BackgroundEffectType
 import me.rerere.rikkahub.data.datastore.DisplaySetting
+import me.rerere.rikkahub.ui.context.LocalPerformanceMode
 import me.rerere.rikkahub.ui.theme.LocalDarkMode
 
 /**
@@ -33,7 +34,7 @@ internal fun Modifier.chatInputHaze(
     containerColor: Color,
     shape: RoundedCornerShape,
 ): Modifier {
-    if (!displaySetting.enableBlurEffect) return this
+    if (!displaySetting.enableBlurEffect || LocalPerformanceMode.current) return this
     return when (displaySetting.backgroundEffectType) {
         BackgroundEffectType.BLUR -> hazeBlur(
             input = HazeInput.Sources(hazeState),

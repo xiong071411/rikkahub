@@ -72,6 +72,7 @@ import me.rerere.rikkahub.ui.components.message.ChatMessageChunkedFooter
 import me.rerere.rikkahub.ui.components.message.ChatMessageChunkedHeader
 import me.rerere.rikkahub.ui.components.message.ChatMessageChunkedInlinePart
 import me.rerere.rikkahub.ui.components.ui.ErrorCardsDisplay
+import me.rerere.rikkahub.ui.context.LocalPerformanceMode
 import me.rerere.rikkahub.ui.hooks.ImeLazyListAutoScroller
 import me.rerere.rikkahub.ui.theme.ChatFontProvider
 import me.rerere.rikkahub.utils.plus
@@ -414,7 +415,7 @@ private fun ChatListNormal(
             }
         }
 
-        val useOffscreenFadingEdge = remember { Process.is64Bit() && BuildConfig.SCALE_FACTOR >= 0.99f }
+        val useOffscreenFadingEdge = !LocalPerformanceMode.current && Process.is64Bit() && BuildConfig.SCALE_FACTOR >= 0.99f
         ChatFontProvider(displaySetting = settings.displaySetting) {
             LazyColumn(
                 state = state,
@@ -437,7 +438,7 @@ private fun ChatListNormal(
                     )
                     // 仅在开启模糊/玻璃背景时挂载 hazeSource，避免默认关闭态每帧记录离屏层
                     .then(
-                        if (settings.displaySetting.enableBlurEffect) {
+                        if (settings.displaySetting.enableBlurEffect && !LocalPerformanceMode.current) {
                             Modifier.hazeSource(state = hazeState)
                         } else {
                             Modifier
@@ -747,9 +748,13 @@ private fun ChatLoadingIndicator(processingStatus: String?, modifier: Modifier =
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        ContainedLoadingIndicator(
-            modifier = Modifier.size(28.dp)
-        )
+        if (LocalPerformanceMode.current) {
+            if (processingStatus.isNullOrBlank()) {
+                Text("正在生成…", style = MaterialTheme.typography.labelLarge)
+            }
+        } else {
+            ContainedLoadingIndicator(modifier = Modifier.size(28.dp))
+        }
         AnimatedVisibility(
             visible = processingStatus != null,
         ) {

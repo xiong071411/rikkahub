@@ -44,6 +44,7 @@ import me.rerere.rikkahub.AppScope
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
+import me.rerere.rikkahub.data.datastore.devicePerformanceMode
 import me.rerere.rikkahub.data.files.ChatDraftStore
 import me.rerere.rikkahub.data.files.ChatReadingProgress
 import me.rerere.rikkahub.data.files.ChatReadingProgressStore
@@ -87,11 +88,12 @@ private const val STREAM_UI_THROTTLE_32BIT_MS = 64L
  */
 internal fun <T> Flow<T>.throttleLatestWhile(
     intervalMs: Long,
+    performanceMode: () -> Boolean = { false },
     shouldThrottle: () -> Boolean,
 ): Flow<T> = conflate().transform { value ->
     emit(value)
     if (intervalMs > 0L && shouldThrottle()) {
-        delay(intervalMs)
+        delay(if (performanceMode()) maxOf(intervalMs, 200L) else intervalMs)
     }
 }
 
@@ -154,6 +156,7 @@ class ChatVM(
     val uiConversation: StateFlow<Conversation> = conversation
         .throttleLatestWhile(
             intervalMs = if (Process.is64Bit()) STREAM_UI_THROTTLE_64BIT_MS else STREAM_UI_THROTTLE_32BIT_MS,
+            performanceMode = { devicePerformanceMode.enabled.value },
             shouldThrottle = { conversationJob.value != null },
         )
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), conversation.value)

@@ -29,6 +29,7 @@ import me.rerere.ai.ui.UIMessagePart
 import me.rerere.rikkahub.R
 import me.rerere.rikkahub.ui.components.message.tools.ToolUIContext
 import me.rerere.rikkahub.ui.components.message.tools.ToolUIRegistry
+import me.rerere.rikkahub.ui.context.LocalPerformanceMode
 import me.rerere.rikkahub.ui.modifier.shimmer
 import me.rerere.rikkahub.utils.extractThinkingTitle
 import kotlinx.coroutines.delay
@@ -140,13 +141,15 @@ private fun ActiveReasoningSummary(
     reasoning: UIMessagePart.Reasoning,
     modifier: Modifier = Modifier,
 ) {
+    val intervalMs = if (LocalPerformanceMode.current) 1_000L else 100L
     val duration by produceState(
         (Clock.System.now() - reasoning.createdAt).coerceAtLeast(Duration.ZERO),
         reasoning.createdAt,
+        intervalMs,
     ) {
         while (true) {
             value = (Clock.System.now() - reasoning.createdAt).coerceAtLeast(Duration.ZERO)
-            delay(100)
+            delay(intervalMs)
         }
     }
     val title = reasoning.reasoning.extractThinkingTitle()

@@ -19,6 +19,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import me.rerere.rikkahub.ui.context.LocalPerformanceMode
 import me.rerere.rikkahub.ui.theme.LocalDarkMode
 import kotlin.math.PI
 import kotlin.math.cos
@@ -71,7 +72,7 @@ fun MeshGradientBackground(
     val lightBlueColors = if (dark) DARK_BLOB_LIGHT_BLUE_COLORS else LIGHT_BLOB_LIGHT_BLUE_COLORS
     val warmColors = if (dark) DARK_BLOB_WARM_COLORS else LIGHT_BLOB_WARM_COLORS
 
-    val animateAurora = remember { Process.is64Bit() }
+    val animateAurora = !LocalPerformanceMode.current && Process.is64Bit()
     if (!animateAurora) {
         Box(
             modifier = modifier

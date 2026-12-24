@@ -322,8 +322,8 @@ fun SettingPage(vm: SettingVM = koinViewModel()) {
                     item(
                         onClick = { navController.navigate(Screen.Performance) },
                         leadingContent = { CardGroupIcon(HugeIcons.SmartPhone01, containerColor = containerColor, contentColor = contentColor) },
-                        headlineContent = { Text("性能诊断") },
-                        supportingContent = { Text("记录卡顿、内存和网络活动，导出或上传报告") },
+                        headlineContent = { Text("性能模式与诊断") },
+                        supportingContent = { Text("减少本机动画与刷新，记录或上传性能报告") },
                     )
                     item(
                         onClick = { navController.navigate(Screen.SettingFiles) },

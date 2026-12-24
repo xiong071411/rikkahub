@@ -53,6 +53,7 @@ import me.rerere.rikkahub.ui.components.ui.ChainOfThoughtScope
 import me.rerere.rikkahub.ui.components.ui.stepIconTint
 import me.rerere.rikkahub.ui.components.ui.stepLabelColor
 import me.rerere.rikkahub.ui.components.ui.stepLabelTextStyle
+import me.rerere.rikkahub.ui.context.LocalPerformanceMode
 import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.ui.modifier.shimmer
 import me.rerere.rikkahub.utils.extractThinkingTitle
@@ -102,7 +103,8 @@ private fun rememberReasoningState(
         )
     }
 
-    LaunchedEffect(reasoning.reasoning, loading) {
+    val performanceMode = LocalPerformanceMode.current
+    LaunchedEffect(reasoning.reasoning, loading, performanceMode) {
         if (loading) {
             if (
                 !state.expandState.expanded &&
@@ -113,7 +115,8 @@ private fun rememberReasoningState(
                 state.expandState = ReasoningCardState.Preview
             }
             if (reasoning.reasoning.isNotBlank()) {
-                scrollState.animateScrollTo(scrollState.maxValue)
+                if (performanceMode) scrollState.scrollTo(scrollState.maxValue)
+                else scrollState.animateScrollTo(scrollState.maxValue)
             }
         } else {
             if (state.expandState.expanded) {
@@ -125,12 +128,13 @@ private fun rememberReasoningState(
         }
     }
 
-    LaunchedEffect(loading, reasoning.createdAt, reasoning.finishedAt) {
+    val intervalMs = if (performanceMode) 1_000L else 50L
+    LaunchedEffect(loading, reasoning.createdAt, reasoning.finishedAt, intervalMs) {
         val finishedAt = reasoning.finishedAt
         if (finishedAt == null) {
             while (isActive) {
                 state.duration = (Clock.System.now() - reasoning.createdAt).coerceAtLeast(Duration.ZERO)
-                delay(50)
+                delay(intervalMs)
             }
         } else {
             state.duration = (finishedAt - reasoning.createdAt).coerceAtLeast(Duration.ZERO)

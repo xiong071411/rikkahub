@@ -96,6 +96,7 @@ import me.rerere.rikkahub.data.model.MessageNode
 import me.rerere.rikkahub.ui.components.message.MessageBlockParser
 import me.rerere.rikkahub.ui.components.ui.AutoAIIcon
 import me.rerere.rikkahub.ui.components.ui.UIAvatar
+import me.rerere.rikkahub.ui.context.LocalPerformanceMode
 import me.rerere.rikkahub.utils.plus
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -389,7 +390,7 @@ internal fun ChatListPreview(
         compactMapMode -> 16.dp
         else -> 32.dp
     }
-    val useOffscreenFadingEdge = remember { Process.is64Bit() && BuildConfig.SCALE_FACTOR >= 0.99f }
+    val useOffscreenFadingEdge = !LocalPerformanceMode.current && Process.is64Bit() && BuildConfig.SCALE_FACTOR >= 0.99f
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
@@ -408,7 +409,7 @@ internal fun ChatListPreview(
                     }
                 )
                 .then(
-                    if (settings.displaySetting.enableBlurEffect) {
+                    if (settings.displaySetting.enableBlurEffect && !LocalPerformanceMode.current) {
                         Modifier.hazeSource(state = hazeState)
                     } else {
                         Modifier

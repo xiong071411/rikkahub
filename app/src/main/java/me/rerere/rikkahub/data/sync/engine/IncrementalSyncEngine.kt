@@ -2975,6 +2975,8 @@ class IncrementalSyncEngine(
         // 2. 逐个上传服务端缺失附件
         PerformanceTrace.sync(SyncStage.UPLOAD)
         val uploadList = missingOnServer.filter { AttachmentPathNormalizer.isManagedRelativePath(it) }
+        val reuse = SyncAttachmentReuse(serverId, diskCache.values, missingOnServer)
+        val reuseUrl = buildUrl(baseUrl, "api/sync/files/reuse")
         uploadList.forEachIndexed { idx, relPath ->
             val file = File(localFilesDir, relPath)
             if (!file.isFile) {
@@ -2986,6 +2988,7 @@ class IncrementalSyncEngine(
                 ?: cachedOrComputeSha(relPath, file)
 
             val uploadRes = runCatching {
+                if (reuse.tryReuse(okHttpClient, reuseUrl, token, relPath, sha)) return@runCatching
                 val formBuilder = MultipartBody.Builder()
                     .setType(MultipartBody.FORM)
                     .addFormDataPart("path", relPath)
@@ -3006,6 +3009,7 @@ class IncrementalSyncEngine(
             }
 
             uploadRes.onSuccess {
+                reuse.confirmed(relPath, sha)
                 syncedCount++
                 syncV2Dao.deleteFileQueue("upload", relPath)
                 if (sha.isNotBlank()) {
