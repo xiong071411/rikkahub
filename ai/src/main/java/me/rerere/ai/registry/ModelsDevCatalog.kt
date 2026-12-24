@@ -100,11 +100,12 @@ private data class ModelsDevLimit(
     val context: Int? = null,
 )
 
-private val USED_MODALITIES = setOf("text", "image")
+private val USED_MODALITIES = setOf("text", "image", "audio")
 
 private class Votes {
     var total = 0
     var imageInput = 0
+    var audioInput = 0
     var imageOutput = 0
     var tool = 0
     var reasoning = 0
@@ -113,6 +114,7 @@ private class Votes {
     fun add(model: ModelsDevModel) {
         total += 1
         if ("image" in model.modalities.input) imageInput += 1
+        if ("audio" in model.modalities.input) audioInput += 1
         if ("image" in model.modalities.output) imageOutput += 1
         if (model.toolCall) tool += 1
         if (model.reasoning) reasoning += 1
@@ -123,7 +125,11 @@ private class Votes {
     private fun majority(count: Int) = count * 2 >= total
 
     fun toModelInfo() = ModelInfo(
-        inputModalities = if (majority(imageInput)) setOf(Modality.TEXT, Modality.IMAGE) else setOf(Modality.TEXT),
+        inputModalities = buildSet {
+            add(Modality.TEXT)
+            if (majority(imageInput)) add(Modality.IMAGE)
+            if (majority(audioInput)) add(Modality.AUDIO)
+        },
         outputModalities = if (majority(imageOutput)) setOf(Modality.TEXT, Modality.IMAGE) else setOf(Modality.TEXT),
         abilities = buildSet {
             if (majority(tool)) add(ModelAbility.TOOL)

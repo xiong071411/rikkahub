@@ -185,4 +185,51 @@ class VisualDiagramSpecTest {
         )
         assertTrue(diagramContrastRatio(fallback, Color(0xFF76565A)) >= 4.5f)
     }
+
+    @Test
+    fun `auto fits slightly overflowing hyperbola curves and large-canvas lines without dropping`() {
+        val curveSpec = VisualDiagramSpec.fromJson(
+            """{"version":2,"width":340,"height":224,"elements":[
+                {"type":"curve","from":[66,22],"control":[164,127],"to":[66,232],"color":"blue","strokeWidth":2},
+                {"type":"curve","from":[274,22],"control":[176,127],"to":[274,232],"color":"blue","strokeWidth":2}
+            ]}""",
+        )
+        assertNotNull(curveSpec)
+        assertEquals(0, curveSpec!!.skippedElementCount)
+        assertEquals(2, curveSpec.elements.size)
+        assertTrue(curveSpec.height > 224f)
+
+        val lineSpec = VisualDiagramSpec.fromJson(
+            """{"version":2,"width":365,"height":265,"elements":[
+                {"type":"line","from":[287.47,72],"to":[193.98,280],"color":"blue","strokeWidth":2},
+                {"type":"line","from":[65,122],"to":[193.98,280],"color":"red","dashed":true,"strokeWidth":2}
+            ]}""",
+        )
+        assertNotNull(lineSpec)
+        assertEquals(0, lineSpec!!.skippedElementCount)
+        assertEquals(2, lineSpec.elements.size)
+        assertTrue(lineSpec.height > 265f)
+    }
+
+    @Test
+    fun `accepts borderless filled rect empty text flat polyline axes default and align aliases`() {
+        val spec = VisualDiagramSpec.fromJson(
+            """{"version":2,"width":600,"height":400,"elements":[
+                {"type":"rect","x":70,"y":7,"width":39,"height":79,"fill":"green","color":"none"},
+                {"type":"text","at":[32,51],"text":"","color":"text"},
+                {"type":"text","at":[40,51],"text":"L","align":"left","color":"black"},
+                {"type":"polyline","points":[22,54,30,55,37,58,43,63],"color":"red","strokeWidth":2},
+                {"type":"axes","center":[300,200]}
+            ]}""",
+        )
+        assertNotNull(spec)
+        assertEquals(0, spec!!.skippedElementCount)
+        val rect = spec.elements.filterIsInstance<VisualDiagramElement.Rectangle>().single()
+        assertEquals(VisualDiagramColor.NONE, rect.color)
+        assertEquals(VisualDiagramColor.GREEN, rect.fillColor)
+        val label = spec.elements.filterIsInstance<VisualDiagramElement.Label>().single()
+        assertEquals(VisualDiagramElement.Alignment.START, label.alignment)
+        assertEquals(VisualDiagramColor.TEXT, label.color)
+        assertTrue(spec.elements.filterIsInstance<VisualDiagramElement.Shape>().any { it.points.size == 4 })
+    }
 }

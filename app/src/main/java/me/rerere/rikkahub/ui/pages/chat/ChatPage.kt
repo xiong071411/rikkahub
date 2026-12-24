@@ -448,8 +448,6 @@ private fun ChatPageContent(
         setting = setting,
         onAttachmentAdded = { showFilesSheet = false },
     )
-    val allowAudioVideoAttachments =
-        currentChatModel?.findProvider(setting.providers) is ProviderSetting.Google
 
     val completionProviders = remember(assistant.workspaceId, conversation.workspaceCwd, workspaceRepository) {
         assistant.workspaceId?.let { workspaceId ->
@@ -490,54 +488,45 @@ private fun ChatPageContent(
         inputState.clearInput()
     }
 
+    val modelDisplayName = currentChatModel?.displayName?.ifBlank { currentChatModel.modelId }
     if (chooseSend) {
-        AlertDialog(
-            onDismissRequest = { chooseSend = false },
-            title = { Text("发送这条消息") },
-            text = { Text("云端接收后可离线。下一条仍由本机生成。") },
-            confirmButton = { TextButton(onClick = {
+        CloudSendActionSheet(
+            modelName = modelDisplayName,
+            onCloudSend = {
                 chooseSend = false
                 sendCloud()
-            }) { Text("云端执行") } },
-            dismissButton = { TextButton(onClick = {
+            },
+            onSendOnly = {
                 chooseSend = false
                 chatScrollAnchor.anchorNextUserMessage(conversation.messageNodes)
                 vm.handleMessageSend(inputState.getContents(), answer = false)
                 inputState.clearInput()
-            }) { Text("仅发送") } },
+            },
+            onDismiss = { chooseSend = false },
         )
     }
     regenerate?.let { message ->
-        AlertDialog(
-            onDismissRequest = { regenerate = null },
-            title = { Text("重新生成") },
-            text = { Text("云端将使用当前会话的模型和已同步工具。已有回复会保留为分支。") },
-            confirmButton = { TextButton(onClick = {
+        CloudRegenerateActionSheet(
+            modelName = modelDisplayName,
+            allowContinue = message.role == me.rerere.ai.core.MessageRole.ASSISTANT,
+            onCloudRegenerate = {
                 regenerate = null
                 vm.cloud.request("regenerate", message.id)
-            }) { Text("云端生成") } },
-            dismissButton = {
-                Column {
-                    if (message.role == me.rerere.ai.core.MessageRole.ASSISTANT) {
-                        TextButton(onClick = {
-                            regenerate = null
-                            vm.cloud.request("continue", message.id)
-                        }) { Text("保留原文并云端续写") }
-                    }
-                    TextButton(onClick = {
-                        regenerate = null
-                        vm.regenerateAtMessage(message)
-                    }) { Text("本机生成") }
-                }
             },
+            onCloudContinue = {
+                regenerate = null
+                vm.cloud.request("continue", message.id)
+            },
+            onLocalRegenerate = {
+                regenerate = null
+                vm.regenerateAtMessage(message)
+            },
+            onDismiss = { regenerate = null },
         )
     }
     if (transfer) {
-        AlertDialog(
-            onDismissRequest = { transfer = false },
-            title = { Text("转到云端续写？") },
-            text = { Text("将停止本机生成，保留已有内容并重新请求模型，可能额外计费。已执行的命令不会迁移，请先确认工具状态。") },
-            confirmButton = { TextButton(onClick = {
+        CloudTransferConfirmDialog(
+            onConfirm = {
                 transfer = false
                 val last = conversation.messageNodes.lastOrNull()?.currentMessage
                 if (last?.getTools()?.any { !it.isExecuted } == true) {
@@ -545,17 +534,15 @@ private fun ChatPageContent(
                 } else {
                     vm.cloud.request("continue", last?.id)
                 }
-            }) { Text("停止并续写") } },
-            dismissButton = { TextButton(onClick = { transfer = false }) { Text("取消") } },
+            },
+            onDismiss = { transfer = false },
         )
     }
     if (cloud.status == "confirm") {
-        AlertDialog(
-            onDismissRequest = vm.cloud::dismiss,
-            title = { Text("云端能力有差异") },
-            text = { Text(cloud.warnings.joinToString("\n")) },
-            confirmButton = { TextButton(onClick = vm.cloud::start) { Text("仍在云端执行") } },
-            dismissButton = { TextButton(onClick = vm.cloud::dismiss) { Text("取消") } },
+        CloudCapabilityConfirmDialog(
+            warnings = cloud.warnings,
+            onConfirm = vm.cloud::start,
+            onDismiss = vm.cloud::dismiss,
         )
     }
 
@@ -731,41 +718,20 @@ private fun ChatPageContent(
                                 }
                             }
                         }
-                        if (cloud.showingReply || cloud.status == "preparing" || cloud.error.isNotBlank()) {
-                            Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.secondaryContainer) {
-                                Row(
-                                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-                                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        when {
-                                            cloud.syncError.isNotBlank() -> cloud.syncError
-                                            cloud.awaitingSync -> "正在同步最终回复"
-                                            cloud.error.isNotBlank() -> cloud.error
-                                            cloud.status == "preparing" -> "正在同步，请等云端确认"
-                                            cloud.status == "waiting" -> "云端等待工具确认"
-                                            else -> "云端执行中，可离线"
-                                        },
-                                        modifier = Modifier.weight(1f),
-                                        style = MaterialTheme.typography.labelLarge,
-                                        maxLines = 4,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    if (cloud.active) {
-                                        TextButton(onClick = { vm.cloud.action(true) }) { Text("停止") }
-                                    } else if (cloud.syncError.isNotBlank()) {
-                                        TextButton(onClick = vm.cloud::retrySync) { Text("重试同步") }
-                                        TextButton(onClick = vm.cloud::dismiss) { Text("关闭") }
-                                    } else if (!cloud.awaitingSync && cloud.status != "preparing") {
-                                        if (cloud.status == "uncertain") {
-                                            TextButton(onClick = vm.cloud::start) { Text("重试") }
-                                        }
-                                        TextButton(onClick = vm.cloud::dismiss) { Text("关闭") }
-                                    }
-                                }
-                            }
-                        } else if (loadingJob != null && cloudEnabled && sessionActivity == SessionActivity.Generating) {
-                            TextButton(onClick = { transfer = true }) { Text("转到云端续写") }
+                        CloudTurnStatusBanner(
+                            cloud = cloud,
+                            onStop = { vm.cloud.action(true) },
+                            onRetrySync = vm.cloud::retrySync,
+                            onRetryStart = vm.cloud::start,
+                            onDismiss = vm.cloud::dismiss,
+                        )
+                        if (
+                            !(cloud.showingReply || cloud.status == "preparing" || cloud.error.isNotBlank()) &&
+                            loadingJob != null &&
+                            cloudEnabled &&
+                            sessionActivity == SessionActivity.Generating
+                        ) {
+                            CloudTransferPill(onClick = { transfer = true })
                         }
                         ChatInput(
                         onStartVoiceMode = onStartVoiceMode,

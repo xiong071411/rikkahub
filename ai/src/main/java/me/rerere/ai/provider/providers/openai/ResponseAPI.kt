@@ -35,6 +35,7 @@ import me.rerere.ai.provider.ModelAbility
 import me.rerere.ai.provider.ProviderSetting
 import me.rerere.ai.provider.TextGenerationParams
 import me.rerere.ai.provider.TextGenerationResult
+import me.rerere.ai.provider.supportsAudioInput
 import me.rerere.ai.provider.providers.PartGroup
 import me.rerere.ai.provider.providers.groupPartsByToolBoundary
 import me.rerere.ai.provider.stream.SseEvent
@@ -252,7 +253,7 @@ class ResponseAPI(
                         put("content", systemPrompt)
                     })
                 }
-                buildMessages(messages).forEach { add(it) }
+                buildMessages(messages, supportAudioInput = params.model.supportsAudioInput()).forEach { add(it) }
             }
 
             // reasoning
@@ -324,7 +325,10 @@ class ResponseAPI(
         }.mergeCustomBody(params.customBody)
     }
 
-    internal fun buildMessages(messages: List<UIMessage>) = buildJsonArray {
+    internal fun buildMessages(
+        messages: List<UIMessage>,
+        supportAudioInput: Boolean = false,
+    ) = buildJsonArray {
         messages
             .filter { message ->
                 message.role != MessageRole.SYSTEM && (
@@ -338,7 +342,7 @@ class ResponseAPI(
                 if (message.role == MessageRole.ASSISTANT) {
                     addAssistantItems(message)
                 } else {
-                    addUserItems(message)
+                    addUserItems(message, supportAudioInput)
                 }
             }
     }
@@ -522,14 +526,20 @@ class ResponseAPI(
         })
     }
 
-    private fun JsonArrayBuilder.addUserItems(message: UIMessage) {
-        val contentParts = message.parts.filter { it is UIMessagePart.Text || it is UIMessagePart.Image }
+    private fun JsonArrayBuilder.addUserItems(message: UIMessage, supportAudioInput: Boolean) {
+        val contentParts = message.parts.filter {
+            it is UIMessagePart.Text || it is UIMessagePart.Image || it is UIMessagePart.Audio
+        }
         if (contentParts.isNotEmpty()) {
-            addContentItem(message.role, contentParts)
+            addContentItem(message.role, contentParts, supportAudioInput)
         }
     }
 
-    private fun JsonArrayBuilder.addContentItem(role: MessageRole, parts: List<UIMessagePart>) {
+    private fun JsonArrayBuilder.addContentItem(
+        role: MessageRole,
+        parts: List<UIMessagePart>,
+        supportAudioInput: Boolean = false,
+    ) {
         if (parts.isEmpty()) return
 
         add(buildJsonObject {
@@ -557,6 +567,25 @@ class ResponseAPI(
                                         it.printStackTrace()
                                         put("type", "input_text")
                                         put("text", "Error: Failed to encode image to base64")
+                                    }
+                                })
+                            }
+
+                            is UIMessagePart.Audio -> {
+                                add(buildJsonObject {
+                                    if (supportAudioInput && role == MessageRole.USER) {
+                                        part.encodeBase64(withPrefix = true).onSuccess { encodedAudio ->
+                                            put("type", "input_audio")
+                                            put("audio_url", encodedAudio.base64)
+                                        }.onFailure {
+                                            Log.w(TAG, "encode audio failed: ${part.url}", it)
+                                            put("type", "input_text")
+                                            put("text", "Error: Failed to encode audio (${it.message})")
+                                        }
+                                    } else {
+                                        // 切回非音频模型时改用占位文本，避免 Codex 返回 400 污染整个会话
+                                        put("type", "input_text")
+                                        put("text", "[Audio omitted: current model does not support audio input]")
                                     }
                                 })
                             }
@@ -757,7 +786,9 @@ private fun isModelAllowTemperature(model: Model): Boolean {
 }
 
 private fun List<UIMessagePart>.isOnlyTextPart(): Boolean {
-    val gonnaSend = filter { it is UIMessagePart.Text || it is UIMessagePart.Image }.size
+    val gonnaSend = filter {
+        it is UIMessagePart.Text || it is UIMessagePart.Image || it is UIMessagePart.Audio
+    }.size
     val texts = filter { it is UIMessagePart.Text }.size
     return gonnaSend == texts && texts == 1
 }

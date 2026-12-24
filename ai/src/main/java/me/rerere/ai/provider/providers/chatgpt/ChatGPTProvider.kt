@@ -152,6 +152,7 @@ internal fun parseCodexModels(body: String): List<Model> {
                 when (modality.jsonPrimitiveOrNull?.contentOrNull) {
                     "text" -> Modality.TEXT
                     "image" -> Modality.IMAGE
+                    "audio" -> Modality.AUDIO
                     else -> null
                 }
             }

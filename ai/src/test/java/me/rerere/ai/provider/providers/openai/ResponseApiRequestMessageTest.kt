@@ -532,6 +532,91 @@ class ResponseApiRequestMessageTest {
         assertEquals("user", items.single().jsonObject["role"]?.jsonPrimitive?.content)
     }
 
+    // ==================== Audio Input Tests ====================
+
+    @Test
+    fun `gpt-6-3-astra registry entry includes audio input modality`() {
+        val modalities = me.rerere.ai.registry.ModelRegistry.MODEL_INPUT_MODALITIES.getData("gpt-6.3-astra")
+        assertTrue(modalities.contains(me.rerere.ai.provider.Modality.AUDIO))
+        assertTrue(modalities.contains(me.rerere.ai.provider.Modality.IMAGE))
+        assertTrue(modalities.contains(me.rerere.ai.provider.Modality.TEXT))
+    }
+
+    @Test
+    fun `audio part serializes as input_audio data url when model supports audio`() {
+        val tmp = java.io.File.createTempFile("sample", ".wav")
+        try {
+            val wavHeader = byteArrayOf(
+                'R'.code.toByte(), 'I'.code.toByte(), 'F'.code.toByte(), 'F'.code.toByte(),
+                36, 0, 0, 0,
+                'W'.code.toByte(), 'A'.code.toByte(), 'V'.code.toByte(), 'E'.code.toByte(),
+                'f'.code.toByte(), 'm'.code.toByte(), 't'.code.toByte(), ' '.code.toByte(),
+            )
+            tmp.writeBytes(wavHeader)
+            val messages = listOf(
+                UIMessage(
+                    role = MessageRole.USER,
+                    parts = listOf(
+                        UIMessagePart.Text("Listen"),
+                        UIMessagePart.Audio(url = tmp.toURI().toString()),
+                    ),
+                )
+            )
+            val params = TextGenerationParams(
+                model = Model(
+                    modelId = "gpt-6.3-astra",
+                    displayName = "GPT-6.3 Astra",
+                    inputModalities = listOf(
+                        me.rerere.ai.provider.Modality.TEXT,
+                        me.rerere.ai.provider.Modality.IMAGE,
+                    ),
+                )
+            )
+            val body = api.buildRequestBody(ResponseProviderCapabilities(), messages, params, stream = true)
+            val content = body["input"]!!.jsonArray.single().jsonObject["content"]!!.jsonArray
+            assertEquals("input_text", content[0].jsonObject["type"]?.jsonPrimitive?.content)
+            val audioPart = content[1].jsonObject
+            assertEquals("input_audio", audioPart["type"]?.jsonPrimitive?.content)
+            val audioUrl = audioPart["audio_url"]?.jsonPrimitive?.content.orEmpty()
+            assertTrue("Expected data:audio/wav;base64 prefix, got $audioUrl", audioUrl.startsWith("data:audio/wav;base64,"))
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    @Test
+    fun `audio part degrades to placeholder text for non-audio models`() {
+        val messages = listOf(
+            UIMessage(
+                role = MessageRole.USER,
+                parts = listOf(
+                    UIMessagePart.Text("Previous"),
+                    UIMessagePart.Audio(url = "data:audio/mpeg;base64,SUQz"),
+                ),
+            )
+        )
+        val body = api.buildMessages(messages, supportAudioInput = false)
+        val content = body.single().jsonObject["content"]!!.jsonArray
+        assertEquals("input_text", content[1].jsonObject["type"]?.jsonPrimitive?.content)
+        assertTrue(content[1].jsonObject["text"]?.jsonPrimitive?.content?.contains("Audio omitted") == true)
+    }
+
+    @Test
+    fun `audio part with missing file degrades gracefully to error text`() {
+        val messages = listOf(
+            UIMessage(
+                role = MessageRole.USER,
+                parts = listOf(
+                    UIMessagePart.Audio(url = "file:///nonexistent/missing_audio.wav"),
+                ),
+            )
+        )
+        val body = api.buildMessages(messages, supportAudioInput = true)
+        val content = body.single().jsonObject["content"]!!.jsonArray
+        assertEquals("input_text", content[0].jsonObject["type"]?.jsonPrimitive?.content)
+        assertTrue(content[0].jsonObject["text"]?.jsonPrimitive?.content?.contains("Failed to encode audio") == true)
+    }
+
     // ==================== Helper Functions ====================
 
     private fun createToolParams(

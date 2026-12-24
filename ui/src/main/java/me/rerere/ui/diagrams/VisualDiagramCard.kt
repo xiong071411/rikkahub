@@ -140,6 +140,7 @@ internal fun resolveDiagramStrokeColor(
     VisualDiagramColor.BLUE -> if (isDark) Color(0xFF64B5F6) else Color(0xFF1565C0)
     VisualDiagramColor.GREEN -> if (isDark) Color(0xFF81C784) else Color(0xFF2E7D32)
     VisualDiagramColor.ORANGE -> if (isDark) Color(0xFFFFB74D) else Color(0xFFEF6C00)
+    VisualDiagramColor.NONE -> Color.Transparent
 }
 
 /**
@@ -155,7 +156,7 @@ internal fun resolveDiagramFillColor(
     val accentAlpha = if (isDark) 0.24f else 0.14f
     val softAlpha = if (isDark) 0.22f else 0.13f
     return when (value) {
-        VisualDiagramColor.SURFACE -> canvasSurface
+        VisualDiagramColor.SURFACE, VisualDiagramColor.NONE -> canvasSurface
         VisualDiagramColor.TEXT -> colors.surfaceContainerHighest
         VisualDiagramColor.MUTED -> colors.surfaceContainerHigh
         VisualDiagramColor.PRIMARY -> colors.primary.copy(alpha = accentAlpha).compositeOver(canvasSurface)
@@ -256,6 +257,7 @@ internal fun VisualDiagramCanvas(
             dashed: Boolean,
             arrow: Boolean,
         ) {
+            if (value == VisualDiagramColor.NONE) return
             val start = map(from)
             val end = map(to)
             val paint = strokeColor(value)
@@ -309,7 +311,9 @@ internal fun VisualDiagramCanvas(
                             filledRegions += FilledRegion.Polygon(mappedPoints, resolvedFill)
                         }
                     }
-                    drawPath(path, strokeColor(element.color), style = stroke(element.strokeWidth, element.dashed))
+                    if (element.color != VisualDiagramColor.NONE) {
+                        drawPath(path, strokeColor(element.color), style = stroke(element.strokeWidth, element.dashed))
+                    }
                     element.label?.let { labelText ->
                         val minX = mappedPoints.minOf { it.x }
                         val maxX = mappedPoints.maxOf { it.x }
@@ -341,8 +345,10 @@ internal fun VisualDiagramCanvas(
                         drawRect(resolvedFill, topLeft, rectSize)
                         filledRegions += FilledRegion.Box(rect, resolvedFill)
                     }
-                    val outline = Path().apply { addRect(rect) }
-                    drawPath(outline, strokeColor(element.color), style = stroke(element.strokeWidth, element.dashed))
+                    if (element.color != VisualDiagramColor.NONE) {
+                        val outline = Path().apply { addRect(rect) }
+                        drawPath(outline, strokeColor(element.color), style = stroke(element.strokeWidth, element.dashed))
+                    }
                     element.label?.let { labelText ->
                         drawEmbeddedLabel(
                             textMeasurer = textMeasurer,
@@ -371,12 +377,14 @@ internal fun VisualDiagramCanvas(
                             filledRegions += FilledRegion.Disc(center, radius, resolvedFill)
                         }
                     }
-                    drawCircle(
-                        color = strokeColor(element.color),
-                        radius = radius,
-                        center = center,
-                        style = stroke(element.strokeWidth, element.dashed),
-                    )
+                    if (element.color != VisualDiagramColor.NONE) {
+                        drawCircle(
+                            color = strokeColor(element.color),
+                            radius = radius,
+                            center = center,
+                            style = stroke(element.strokeWidth, element.dashed),
+                        )
+                    }
                     element.label?.let { labelText ->
                         drawEmbeddedLabel(
                             textMeasurer = textMeasurer,

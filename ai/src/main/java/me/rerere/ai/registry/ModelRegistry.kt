@@ -93,6 +93,12 @@ object ModelRegistry {
         toolReasoningAbility()
     }
 
+    val GPT_6_3_ASTRA = defineModel {
+        tokens("gpt", "6", "3", "astra")
+        audioVisionInput()
+        toolReasoningAbility()
+    }
+
     private val GEMINI_20_FLASH = defineModel {
         tokens("gemini", "2", "0", "flash")
         visionInput()
@@ -805,12 +811,16 @@ object ModelRegistry {
         return if (modalities.isEmpty()) {
             listOf(Modality.TEXT)
         } else {
-            listOf(Modality.TEXT, Modality.IMAGE).filter { it in modalities }
+            listOf(Modality.TEXT, Modality.IMAGE, Modality.AUDIO).filter { it in modalities }
         }
     }
 
     private fun ModelDefinitionBuilder.visionInput() {
         input(Modality.TEXT, Modality.IMAGE)
+    }
+
+    private fun ModelDefinitionBuilder.audioVisionInput() {
+        input(Modality.TEXT, Modality.IMAGE, Modality.AUDIO)
     }
 
     private fun ModelDefinitionBuilder.imageOutput() {

@@ -487,6 +487,38 @@ class GoogleRequestMessageTest {
         assertEquals("继续2", secondMergedUserParts[1].jsonObject["text"]?.jsonPrimitive?.content)
     }
 
+    @Test
+    fun `audio part preserves detected wav mime type`() {
+        val tmp = java.io.File.createTempFile("gemini-sample", ".wav")
+        try {
+            tmp.writeBytes(
+                byteArrayOf(
+                    'R'.code.toByte(), 'I'.code.toByte(), 'F'.code.toByte(), 'F'.code.toByte(),
+                    36, 0, 0, 0,
+                    'W'.code.toByte(), 'A'.code.toByte(), 'V'.code.toByte(), 'E'.code.toByte(),
+                    'f'.code.toByte(), 'm'.code.toByte(), 't'.code.toByte(), ' '.code.toByte(),
+                )
+            )
+            val result = invokeBuildContents(
+                listOf(
+                    UIMessage(
+                        role = MessageRole.USER,
+                        parts = listOf(
+                            UIMessagePart.Text("Transcribe"),
+                            UIMessagePart.Audio(url = tmp.toURI().toString()),
+                        ),
+                    )
+                )
+            )
+            val parts = result.single().jsonObject["parts"]!!.jsonArray
+            val inlineData = parts[1].jsonObject["inlineData"]!!.jsonObject
+            assertEquals("audio/wav", inlineData["mimeType"]?.jsonPrimitive?.content)
+            assertTrue(inlineData["data"]?.jsonPrimitive?.content?.isNotEmpty() == true)
+        } finally {
+            tmp.delete()
+        }
+    }
+
     // ==================== Helper Functions ====================
 
     private fun createExecutedTool(

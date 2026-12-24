@@ -2,6 +2,7 @@ package me.rerere.ai.provider
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import me.rerere.ai.registry.ModelRegistry
 import kotlin.uuid.Uuid
 
 @Serializable
@@ -20,6 +21,12 @@ data class Model(
     // 上下文窗口大小(token)
     val contextLength: Int = 1_000_000,
 )
+
+/**
+ * 判断模型是否支持原生音频输入：显式声明 [Modality.AUDIO]，或旧配置里尚未刷新模态的 `gpt-6.3-astra`。
+ */
+fun Model.supportsAudioInput(): Boolean =
+    Modality.AUDIO in inputModalities || ModelRegistry.GPT_6_3_ASTRA.match(modelId)
 
 /**
  * 按空格分隔的关键词筛选模型：忽略大小写，每个关键词都要命中模型 ID 或显示名称的一部分，
@@ -47,6 +54,7 @@ enum class ModelType {
 enum class Modality {
     TEXT,
     IMAGE,
+    AUDIO,
 }
 
 @Serializable

@@ -267,6 +267,54 @@ class ChemicalStructureSpecTest {
         ))
     }
 
+    @Test
+    fun `annotations pack horizontally on nearest side and draw leader lines for circle and box`() {
+        val spec = requireNotNull(
+            ChemicalStructureSpec.fromJson(
+                """{"version":2,"type":"molecule","smiles":"[CH2:1]=[CH:2][CH:3]=[C:4](C)C","display":"condensed","annotations":[
+                    {"type":"circle","atoms":[1],"text":"CO₂","color":"orange"},
+                    {"type":"box","atoms":[2,3],"text":"乙二酸","color":"blue"},
+                    {"type":"circle","atoms":[4],"text":"丙酮","color":"green"}
+                ]}""",
+            )
+        )
+        val molecule = spec.reactants.single()
+        val graph = buildChemicalMoleculeDiagram(molecule)
+        val view = graph.teachingView("condensed", emptySet(), false, emptySet(), 0)
+        val marked = view.annotated(molecule.annotations).diagram
+        assertPrimitivesWithinBounds(marked)
+        val noteTexts = marked.primitives.filterIsInstance<ChemicalDrawPrimitive.Text>()
+            .filter { it.text in setOf("CO₂", "乙二酸", "丙酮") }
+        assertEquals(3, noteTexts.size)
+        // 所有水平分散的短标注应紧贴分子首行（最多上下各 1 层，不叠加出远距离第 2 层）
+        assertTrue(noteTexts.map { kotlin.math.round(it.y) }.distinct().size <= 2)
+        // circle / box 标注有外侧文字时应自动补轻细虚线引线
+        val leaderLines = marked.primitives.filterIsInstance<ChemicalDrawPrimitive.Line>()
+            .filter { it.dashed && it.width in 1.1f..1.5f }
+        assertEquals(3, leaderLines.size)
+    }
+
+    @Test
+    fun `single top annotation does not inflate bottom canvas padding`() {
+        val spec = requireNotNull(
+            ChemicalStructureSpec.fromJson(
+                """{"version":2,"type":"molecule","smiles":"N[CH2:1]C(=O)O","display":"condensed","annotations":[
+                    {"type":"circle","atoms":[1],"text":"α碳","color":"blue"}
+                ]}""",
+            )
+        )
+        val molecule = spec.reactants.single()
+        val view = buildChemicalMoleculeDiagram(molecule).teachingView("condensed", emptySet(), false, emptySet(), 0)
+        val marked = view.annotated(molecule.annotations).diagram
+        assertPrimitivesWithinBounds(marked)
+        val noteText = marked.primitives.filterIsInstance<ChemicalDrawPrimitive.Text>().single { it.text == "α碳" }
+        val molBottom = marked.atoms.maxOf { it.y }
+        // 只有上方标注时底部留白应显著小于上方标注区域，不会对称撑开顶远物质标签
+        val bottomSpace = marked.height - molBottom
+        val topSpace = marked.atoms.minOf { it.y }
+        assertTrue("Expected top ($topSpace) > bottom ($bottomSpace) or compact bottom", bottomSpace <= 40f || noteText.y > molBottom)
+    }
+
     private fun primitiveColor(primitive: ChemicalDrawPrimitive): Int = when (primitive) {
         is ChemicalDrawPrimitive.Line -> primitive.color
         is ChemicalDrawPrimitive.Polygon -> primitive.color

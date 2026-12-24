@@ -25,6 +25,14 @@ data class EncodedImage(
     val mimeType: String
 )
 
+data class EncodedAudio(
+    val base64: String,
+    val mimeType: String
+)
+
+// 对齐 OpenAI Responses API 内联音频大小上限（解码后 50 MiB）
+internal const val MAX_AUDIO_BYTES = 50L * 1024 * 1024
+
 internal enum class ExifTransformType {
     NONE,
     FLIP_HORIZONTAL,
@@ -99,20 +107,99 @@ fun UIMessagePart.Video.encodeBase64(withPrefix: Boolean = true): Result<String>
     }
 }
 
-fun UIMessagePart.Audio.encodeBase64(withPrefix: Boolean = true): Result<String> = runCatching {
+fun UIMessagePart.Audio.encodeBase64(withPrefix: Boolean = true): Result<EncodedAudio> = runCatching {
     when {
-        this.url.startsWith("file://") -> {
-            val filePath =
-                this.url.toUri().path ?: throw IllegalArgumentException("Invalid file URI: ${this.url}")
+        this.url.startsWith("file://") || this.url.startsWith("file:/") -> {
+            val filePath = runCatching { java.net.URI(this.url).path }.getOrNull()
+                ?: throw IllegalArgumentException("Invalid file URI: ${this.url}")
             val file = File(filePath)
             if (!file.exists()) {
                 throw IllegalArgumentException("File does not exist: ${this.url}")
             }
-            val encoded = file.encodeToBase64Streaming()
-            if (withPrefix) "data:audio/mp3;base64,$encoded" else encoded
+            val size = file.length()
+            if (size > MAX_AUDIO_BYTES) {
+                throw IllegalArgumentException("Audio file exceeds 50 MiB limit: $size bytes")
+            }
+            val mimeType = file.guessAudioMimeType()
+            val encoded = file.encodeAudioToBase64Streaming()
+            EncodedAudio(
+                base64 = if (withPrefix) "data:$mimeType;base64,$encoded" else encoded,
+                mimeType = mimeType,
+            )
+        }
+
+        this.url.startsWith("data:") -> {
+            val comma = url.indexOf(',')
+            require(comma > 5) { "Invalid audio data URL" }
+            val rawMime = url.substring(5, comma).substringBefore(';').trim().lowercase()
+            val mimeType = normalizeAudioMime(rawMime)
+            val rawData = url.substring(comma + 1).trim()
+            EncodedAudio(
+                base64 = if (withPrefix) "data:$mimeType;base64,$rawData" else rawData,
+                mimeType = mimeType,
+            )
         }
 
         else -> throw IllegalArgumentException("Unsupported URL format: $url")
+    }
+}
+
+private fun File.encodeAudioToBase64Streaming(): String {
+    val output = ByteArrayOutputStream()
+    java.util.Base64.getEncoder().wrap(output).use { base64Stream ->
+        inputStream().use { input ->
+            input.copyTo(base64Stream, bufferSize = 8 * 1024)
+        }
+    }
+    return output.toString(Charsets.ISO_8859_1.name())
+}
+
+private fun normalizeAudioMime(raw: String): String = when (raw) {
+    "audio/x-wav", "audio/wave", "audio/vnd.wave" -> "audio/wav"
+    "audio/mp3" -> "audio/mpeg"
+    "audio/m4a", "audio/x-m4a", "audio/x-mp4" -> "audio/mp4"
+    "audio/x-flac" -> "audio/flac"
+    "audio/opus" -> "audio/ogg"
+    else -> raw.ifBlank { "audio/mpeg" }
+}
+
+private fun File.guessAudioMimeType(): String {
+    val header = ByteArray(16)
+    val read = runCatching {
+        inputStream().use { it.read(header) }
+    }.getOrDefault(0)
+    if (read >= 12) {
+        val riff = header.copyOfRange(0, 4).toString(Charsets.US_ASCII)
+        val wave = header.copyOfRange(8, 12).toString(Charsets.US_ASCII)
+        if (riff == "RIFF" && wave == "WAVE") return "audio/wav"
+        if (header.copyOfRange(0, 4).toString(Charsets.US_ASCII) == "OggS") return "audio/ogg"
+        if (header.copyOfRange(0, 4).toString(Charsets.US_ASCII) == "fLaC") return "audio/flac"
+        if (header.copyOfRange(4, 8).toString(Charsets.US_ASCII) == "ftyp") {
+            val brand = header.copyOfRange(8, 12).toString(Charsets.US_ASCII).lowercase()
+            if (brand.startsWith("m4a") || brand.startsWith("m4b") ||
+                brand.startsWith("mp4") || brand == "isom" || brand == "dash"
+            ) {
+                return "audio/mp4"
+            }
+        }
+        if (header[0] == 0x1A.toByte() && header[1] == 0x45.toByte() &&
+            header[2] == 0xDF.toByte() && header[3] == 0xA3.toByte()
+        ) {
+            return "audio/webm"
+        }
+    }
+    if (read >= 3 && header.copyOfRange(0, 3).toString(Charsets.US_ASCII) == "ID3") return "audio/mpeg"
+    if (read >= 2 && (header[0].toInt() and 0xFF) == 0xFF && (header[1].toInt() and 0xE0) == 0xE0) {
+        return "audio/mpeg"
+    }
+    return when (extension.lowercase()) {
+        "wav" -> "audio/wav"
+        "mp3" -> "audio/mpeg"
+        "m4a", "m4b", "mp4" -> "audio/mp4"
+        "ogg", "opus" -> "audio/ogg"
+        "webm" -> "audio/webm"
+        "flac" -> "audio/flac"
+        else -> "audio/mpeg"
     }
 }
 

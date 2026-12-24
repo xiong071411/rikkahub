@@ -272,18 +272,20 @@ private fun ChemicalStructureCard(
                         if (max(diagram.width, diagram.height) < TINY_MOLECULE_EXTENT_DP) MAX_TINY_MOLECULE_DISPLAY_SCALE
                         else MAX_INLINE_DISPLAY_SCALE,
                     ).coerceAtLeast(.01f)
-                    MoleculeItem(
-                        diagram = diagram,
-                        modifier = if (isFullScreen) Modifier.fillMaxSize() else Modifier,
-                        fillAvailableSpace = isFullScreen,
-                        width = diagram.width * scale,
-                        height = diagram.height * scale,
-                        repeatLabel = spec.repeatLabel,
-                        onAtom = onAtom,
-                    )
-                }
-                if (showNotes && item.mode != "original") item.spec.overlay?.let {
-                    VisualDiagramCanvas(it, surface, Modifier.matchParentSize())
+                    Box(contentAlignment = Alignment.Center) {
+                        MoleculeItem(
+                            diagram = diagram,
+                            modifier = if (isFullScreen) Modifier.fillMaxSize() else Modifier,
+                            fillAvailableSpace = isFullScreen,
+                            width = diagram.width * scale,
+                            height = diagram.height * scale,
+                            repeatLabel = spec.repeatLabel,
+                            onAtom = onAtom,
+                        )
+                        if (showNotes && item.mode != "original") item.spec.overlay?.let {
+                            VisualDiagramCanvas(it, surface, Modifier.matchParentSize())
+                        }
+                    }
                 }
             } else {
                 val limit = if (isFullScreen) min(availableHeight * .72f, MAX_FULLSCREEN_REACTION_HEIGHT_DP)

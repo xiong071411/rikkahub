@@ -1160,6 +1160,7 @@ private fun ModelModalitySelector(
                     when (modality) {
                         Modality.TEXT -> R.string.setting_provider_page_text
                         Modality.IMAGE -> R.string.setting_provider_page_image
+                        Modality.AUDIO -> R.string.audio
                     }
                 ),
                 selected = selected,
@@ -1172,7 +1173,7 @@ private fun ModelModalitySelector(
             style = MaterialTheme.typography.titleSmall
         )
         ConnectedMultiChoiceButtons(
-            options = Modality.entries,
+            options = listOf(Modality.TEXT, Modality.IMAGE),
             selected = outputModalities,
             onToggle = { modality, checked ->
                 onUpdateOutputModalities(if (checked) outputModalities + modality else outputModalities - modality)
@@ -1183,6 +1184,7 @@ private fun ModelModalitySelector(
                     when (modality) {
                         Modality.TEXT -> R.string.setting_provider_page_text
                         Modality.IMAGE -> R.string.setting_provider_page_image
+                        Modality.AUDIO -> R.string.audio
                     }
                 ),
                 selected = selected,

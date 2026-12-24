@@ -428,11 +428,11 @@ internal class InteractionsAPI(
             }
         }
 
-        is UIMessagePart.Audio -> encodeBase64(false).getOrNull()?.let { base64Data ->
+        is UIMessagePart.Audio -> encodeBase64(false).getOrNull()?.let { encoded ->
             buildJsonObject {
                 put("type", "audio")
-                put("mime_type", "audio/mp3")
-                put("data", base64Data)
+                put("mime_type", encoded.mimeType)
+                put("data", encoded.base64)
             }
         }
 

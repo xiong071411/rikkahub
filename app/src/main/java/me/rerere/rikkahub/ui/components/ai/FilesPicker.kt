@@ -51,6 +51,7 @@ import androidx.compose.ui.util.fastForEach
 import kotlin.uuid.Uuid
 import me.rerere.ai.provider.Model
 import me.rerere.ai.provider.ProviderSetting
+import me.rerere.ai.provider.supportsAudioInput
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.ArrowLeft01
 import me.rerere.hugeicons.stroke.ArrowRight01
@@ -199,13 +200,19 @@ internal fun FilesPicker(
                     .padding(bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
+                val allowVideoAttachment = provider is ProviderSetting.Google
+                val allowAudioAttachment = provider is ProviderSetting.Google ||
+                    (provider is ProviderSetting.OpenAI && provider.useResponseApi && chatModel?.supportsAudioInput() == true) ||
+                    (provider is ProviderSetting.ChatGPT && chatModel?.supportsAudioInput() == true)
                 AttachmentGrid(
                     actions = buildList {
                         add(AttachmentAction(HugeIcons.Camera01, R.string.take_picture, onTakePic))
                         add(AttachmentAction(HugeIcons.Image02, R.string.photo, onPickImage))
                         add(AttachmentAction(HugeIcons.PaintBoard, R.string.sketch, onSketch))
-                        if (provider != null && provider is ProviderSetting.Google) {
+                        if (allowVideoAttachment) {
                             add(AttachmentAction(HugeIcons.Video01, R.string.video, onPickVideo))
+                        }
+                        if (allowAudioAttachment) {
                             add(AttachmentAction(HugeIcons.MusicNote03, R.string.audio, onPickAudio))
                         }
                         add(AttachmentAction(HugeIcons.Files02, R.string.upload_file, onPickFile))
