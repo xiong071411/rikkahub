@@ -198,6 +198,7 @@ jobs:
           name: rikkahub-test-results
           path: |
             app/build/test-results/testCoexistNormalDebugUnitTest/*.xml
+            ui/build/test-results/testDebugUnitTest/*.xml
             ai/build/test-results/testDebugUnitTest/*.xml
 
   # Job 2：3 路并行构建目标 ARM Release APK（每台 Runner 只编一个包，64 位跳过 NDK 编译）

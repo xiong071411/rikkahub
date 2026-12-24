@@ -223,7 +223,18 @@ class VisualDiagramSpecTest {
             ]}""",
         )
         assertNotNull(spec)
-        assertEquals(0, spec!!.skippedElementCount)
+        assertEquals(
+            buildString {
+                append("skipped=").append(spec!!.skippedElementCount)
+                append(" elements=").append(spec.elements.map { it::class.simpleName })
+                append(" rect=").append(VisualDiagramSpec.fromJson("""{"version":2,"width":600,"height":400,"elements":[{"type":"rect","x":70,"y":7,"width":39,"height":79,"fill":"green","color":"none"}]}""")?.skippedElementCount)
+                append(" emptyText=").append(VisualDiagramSpec.fromJson("""{"version":2,"width":600,"height":400,"elements":[{"type":"text","at":[32,51],"text":"","color":"text"},{"type":"text","at":[40,51],"text":"L","align":"left","color":"black"}]}""")?.skippedElementCount)
+                append(" poly=").append(VisualDiagramSpec.fromJson("""{"version":2,"width":600,"height":400,"elements":[{"type":"polyline","points":[22,54,30,55,37,58,43,63],"color":"red","strokeWidth":2}]}""")?.skippedElementCount)
+                append(" axes=").append(VisualDiagramSpec.fromJson("""{"version":2,"width":600,"height":400,"elements":[{"type":"axes","center":[300,200]}]}""")?.skippedElementCount)
+            },
+            0L,
+            spec!!.skippedElementCount.toLong(),
+        )
         val rect = spec.elements.filterIsInstance<VisualDiagramElement.Rectangle>().single()
         assertEquals(VisualDiagramColor.NONE, rect.color)
         assertEquals(VisualDiagramColor.GREEN, rect.fillColor)
