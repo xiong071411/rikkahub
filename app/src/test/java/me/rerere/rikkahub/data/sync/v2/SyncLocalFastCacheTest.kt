@@ -355,6 +355,7 @@ class SyncLocalFastCacheTest {
             ),
             messageFtsManager = me.rerere.rikkahub.data.db.fts.MessageFtsManager(db),
             syncTombstoneManager = tombstones,
+            appScope = appScope,
             syncMutationRecorder = recorder,
         )
         val folderRepo = FolderRepository(db.folderDao(), db.conversationDao(), tombstones, recorder)

@@ -44,6 +44,7 @@ class ConversationRepositoryLoneSurrogateTest {
             filesManager = FilesManager(context, FilesRepository(database.managedFileDao()), AppScope()),
             messageFtsManager = MessageFtsManager(database),
             syncTombstoneManager = SyncTombstoneManager(database),
+            appScope = AppScope(),
         )
     }
 
