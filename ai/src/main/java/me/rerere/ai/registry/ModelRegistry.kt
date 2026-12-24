@@ -648,6 +648,7 @@ object ModelRegistry {
         GPT_5_5,
         GPT_5_6,
         GPT_6,
+        GPT_6_3_ASTRA,
         GEMINI_20_FLASH,
         GEMINI_2_5_FLASH,
         GEMINI_2_5_PRO,
