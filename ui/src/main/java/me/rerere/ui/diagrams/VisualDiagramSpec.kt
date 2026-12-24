@@ -402,7 +402,7 @@ private fun normalizePointsArray(element: JsonElement): JsonArray {
     if (array.isEmpty() || array.first() is JsonArray) return array
     // 兼容模型把折线点写成扁平数字数组 [x1, y1, x2, y2, ...]
     require(array.size >= 4 && array.size % 2 == 0 && array.all { it is JsonPrimitive && it.number() != null })
-    return JsonArray(array.chunked(2) { pair -> JsonArray(pair) })
+    return JsonArray((0 until array.size step 2).map { i -> JsonArray(listOf(array[i], array[i + 1])) })
 }
 
 private fun requirePoint(x: Float, y: Float, width: Float, height: Float) {

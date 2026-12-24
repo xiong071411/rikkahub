@@ -223,24 +223,22 @@ class VisualDiagramSpecTest {
             ]}""",
         )
         assertNotNull(spec)
-        assertEquals(
-            buildString {
-                append("skipped=").append(spec!!.skippedElementCount)
-                append(" elements=").append(spec.elements.map { it::class.simpleName })
-                append(" rect=").append(VisualDiagramSpec.fromJson("""{"version":2,"width":600,"height":400,"elements":[{"type":"rect","x":70,"y":7,"width":39,"height":79,"fill":"green","color":"none"}]}""")?.skippedElementCount)
-                append(" emptyText=").append(VisualDiagramSpec.fromJson("""{"version":2,"width":600,"height":400,"elements":[{"type":"text","at":[32,51],"text":"","color":"text"},{"type":"text","at":[40,51],"text":"L","align":"left","color":"black"}]}""")?.skippedElementCount)
-                append(" poly=").append(VisualDiagramSpec.fromJson("""{"version":2,"width":600,"height":400,"elements":[{"type":"polyline","points":[22,54,30,55,37,58,43,63],"color":"red","strokeWidth":2}]}""")?.skippedElementCount)
-                append(" axes=").append(VisualDiagramSpec.fromJson("""{"version":2,"width":600,"height":400,"elements":[{"type":"axes","center":[300,200]}]}""")?.skippedElementCount)
-            },
-            0L,
-            spec!!.skippedElementCount.toLong(),
-        )
+        assertEquals(0, spec!!.skippedElementCount)
         val rect = spec.elements.filterIsInstance<VisualDiagramElement.Rectangle>().single()
         assertEquals(VisualDiagramColor.NONE, rect.color)
         assertEquals(VisualDiagramColor.GREEN, rect.fillColor)
         val label = spec.elements.filterIsInstance<VisualDiagramElement.Label>().single()
         assertEquals(VisualDiagramElement.Alignment.START, label.alignment)
         assertEquals(VisualDiagramColor.TEXT, label.color)
-        assertTrue(spec.elements.filterIsInstance<VisualDiagramElement.Shape>().any { it.points.size == 4 })
+        val polyline = spec.elements.filterIsInstance<VisualDiagramElement.Shape>().single()
+        assertEquals(
+            listOf(
+                VisualDiagramPoint(22f, 54f),
+                VisualDiagramPoint(30f, 55f),
+                VisualDiagramPoint(37f, 58f),
+                VisualDiagramPoint(43f, 63f),
+            ),
+            polyline.points,
+        )
     }
 }

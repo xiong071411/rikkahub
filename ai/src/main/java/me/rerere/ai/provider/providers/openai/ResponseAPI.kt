@@ -578,7 +578,7 @@ class ResponseAPI(
                                             put("type", "input_audio")
                                             put("audio_url", encodedAudio.base64)
                                         }.onFailure {
-                                            Log.w(TAG, "encode audio failed: ${part.url}", it)
+                                            runCatching { Log.w(TAG, "encode audio failed: ${part.url}", it) }
                                             put("type", "input_text")
                                             put("text", "Error: Failed to encode audio (${it.message})")
                                         }
