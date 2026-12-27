@@ -21,11 +21,17 @@ import me.rerere.ui.R
  * 输入要写到画纸上的文字。单独弹一个框来输，而不是直接在画纸上打字：键盘会盖住画纸的下半边。
  */
 @Composable
-internal fun SketchTextInput(onConfirm: (String) -> Unit, onDismiss: () -> Unit) {
+internal fun SketchTextInput(
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit,
+    autoFocus: Boolean = true,
+) {
     var text by remember { mutableStateOf("") }
     val focusRequester = remember { FocusRequester() }
-    // 弹出来就能直接打字
-    LaunchedEffect(Unit) { focusRequester.requestFocus() }
+    // 默认弹出来就能直接打字；本机禁用输入法自动展开时不自动抢焦点
+    LaunchedEffect(autoFocus) {
+        if (autoFocus) focusRequester.requestFocus()
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.sketch_dialog_text)) },

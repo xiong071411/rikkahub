@@ -175,6 +175,7 @@ internal fun rememberChatAttachmentPickerActions(
     var showSketch by remember { mutableStateOf(false) }
     if (showSketch) {
         SketchDialog(
+            autoFocusText = !setting.displaySetting.disableAutoShowIme,
             onDismiss = { showSketch = false },
             onConfirm = { result ->
                 showSketch = false

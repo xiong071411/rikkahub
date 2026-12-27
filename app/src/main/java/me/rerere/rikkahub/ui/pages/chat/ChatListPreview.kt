@@ -219,8 +219,8 @@ internal fun ChatListPreview(
         keyboardController?.hide()
     }
 
-    LaunchedEffect(compactMapMode, compactSearchExpanded) {
-        if (compactMapMode && compactSearchExpanded) {
+    LaunchedEffect(compactMapMode, compactSearchExpanded, settings.displaySetting.disableAutoShowIme) {
+        if (compactMapMode && compactSearchExpanded && !settings.displaySetting.disableAutoShowIme) {
             searchFocusRequester.requestFocus()
             keyboardController?.show()
         }

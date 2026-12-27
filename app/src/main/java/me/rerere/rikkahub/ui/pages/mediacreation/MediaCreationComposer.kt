@@ -113,6 +113,7 @@ import me.rerere.mediagen.provider.MediaGenerationParameter
 import me.rerere.mediagen.provider.MediaGenerationProviderSetting
 import me.rerere.mediagen.provider.capabilities
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.data.model.MediaCreationAsset
 import me.rerere.rikkahub.data.model.MediaCreationAssetType
 import me.rerere.rikkahub.data.model.MediaCreationDraft
@@ -362,8 +363,10 @@ internal fun MediaCreationComposer(
     }
 
     sketching?.let { request ->
+        val disableAutoShowIme = LocalSettings.current.displaySetting.disableAutoShowIme
         SketchDialog(
             image = request.asset?.let { vm.resolve(it.path).toUri() },
+            autoFocusText = !disableAutoShowIme,
             // 白纸默认用参数里选的比例，画出来的首帧、参考图和要生成的画面对得上
             aspectRatio = if (selection != null && capabilities != null) {
                 draft.params

@@ -65,6 +65,7 @@ fun SketchDialog(
     onConfirm: (SketchResult) -> Unit,
     image: Uri? = null,
     aspectRatio: Float? = null,
+    autoFocusText: Boolean = true,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -157,7 +158,11 @@ fun SketchDialog(
     }
 
     if (state.writingAt != null) {
-        SketchTextInput(onConfirm = state::write, onDismiss = state::cancelText)
+        SketchTextInput(
+            onConfirm = state::write,
+            onDismiss = state::cancelText,
+            autoFocus = autoFocusText,
+        )
     }
 
     if (confirmDiscard) {

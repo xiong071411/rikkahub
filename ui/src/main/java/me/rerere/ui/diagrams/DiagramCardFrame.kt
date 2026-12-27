@@ -1,5 +1,7 @@
 package me.rerere.ui.diagrams
 
+import android.graphics.drawable.ColorDrawable
+import android.view.ViewGroup
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -8,12 +10,16 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
@@ -23,6 +29,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -33,12 +40,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.Cancel01
 import me.rerere.hugeicons.stroke.Fullscreen
@@ -106,33 +118,54 @@ private fun ExpandDiagramButton(label: String, onClick: () -> Unit) {
 }
 
 @Composable
-private fun DiagramPreviewDialog(
+internal fun DiagramPreviewDialog(
     title: String?,
     onDismissRequest: () -> Unit,
     content: @Composable (Modifier) -> Unit,
 ) {
     var zoomState by remember { mutableStateOf(DiagramZoomState()) }
     var viewportSize by remember { mutableStateOf(Size.Zero) }
+    val isRound = LocalConfiguration.current.isScreenRound
+    val containerColor = MaterialTheme.colorScheme.surface
+    val lightContainer = containerColor.luminance() > 0.5f
+
     Dialog(
         onDismissRequest = onDismissRequest,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(
+            dismissOnClickOutside = false,
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
     ) {
+        // 32 位手表/小屏变体需要显式将 Dialog 窗口撑满全屏并去掉默认暗遮罩与窗口背景，避免控件被裁剪
+        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+        SideEffect {
+            if (window != null) {
+                WindowCompat.setDecorFitsSystemWindows(window, false)
+                window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                window.setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
+                window.setDimAmount(0f)
+                WindowCompat.getInsetsController(window, window.decorView).apply {
+                    isAppearanceLightStatusBars = lightContainer
+                    isAppearanceLightNavigationBars = lightContainer
+                }
+            }
+        }
         Surface(
-            modifier = Modifier
-                .fillMaxSize()
-                .safeDrawingPadding(),
-            color = MaterialTheme.colorScheme.surface,
+            modifier = Modifier.fillMaxSize(),
+            color = containerColor,
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
                     .padding(horizontal = 8.dp, vertical = 4.dp),
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
-                        .padding(horizontal = 4.dp),
+                        .padding(horizontal = if (isRound) 28.dp else 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     title?.let {
@@ -187,6 +220,7 @@ private fun DiagramPreviewDialog(
                 }
                 DiagramZoomToolbar(
                     scale = zoomState.scale,
+                    isRound = isRound,
                     onZoomOut = { zoomState = zoomState.zoomBy(1f / 1.5f, viewportSize) },
                     onReset = { zoomState = DiagramZoomState() },
                     onZoomIn = { zoomState = zoomState.zoomBy(1.5f, viewportSize) },
@@ -199,6 +233,7 @@ private fun DiagramPreviewDialog(
 @Composable
 private fun DiagramZoomToolbar(
     scale: Float,
+    isRound: Boolean,
     onZoomOut: () -> Unit,
     onReset: () -> Unit,
     onZoomIn: () -> Unit,
@@ -206,7 +241,7 @@ private fun DiagramZoomToolbar(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 4.dp, bottom = 8.dp),
+            .padding(top = 4.dp, bottom = if (isRound) 20.dp else 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {

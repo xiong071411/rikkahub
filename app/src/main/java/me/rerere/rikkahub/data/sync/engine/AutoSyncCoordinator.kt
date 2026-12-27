@@ -415,6 +415,7 @@ class AutoSyncCoordinator internal constructor(
             messageBlockTitleFontSizeRatio = 1.0f,
             compactConversationMap = false,
             autoHideStudyTopBar = false,
+            disableAutoShowIme = false,
         ),
     )
 

@@ -39,6 +39,7 @@ class SyncSettingsContractTest {
                 messageBlockTitleFontSizeRatio = 1.5f,
                 compactConversationMap = true,
                 autoHideStudyTopBar = true,
+                disableAutoShowIme = true,
                 enableReadingResume = false,
                 enableChemicalStructureRendering = true,
             ),
@@ -59,6 +60,7 @@ class SyncSettingsContractTest {
                 messageBlockTitleFontSizeRatio = 0.75f,
                 compactConversationMap = false,
                 autoHideStudyTopBar = false,
+                disableAutoShowIme = false,
             ),
             syncServerConfig = SyncServerConfig(authToken = "target-only-token"),
             webServerAccessPassword = "target-private",
@@ -84,10 +86,12 @@ class SyncSettingsContractTest {
         assertFalse(extras.getValue(SyncSettingsContract.PREFERENCES_KEY).contains("messageBlockTitleFontSizeRatio"))
         assertFalse(extras.getValue(SyncSettingsContract.PREFERENCES_KEY).contains("compactConversationMap"))
         assertFalse(extras.getValue(SyncSettingsContract.PREFERENCES_KEY).contains("autoHideStudyTopBar"))
+        assertFalse(extras.getValue(SyncSettingsContract.PREFERENCES_KEY).contains("disableAutoShowIme"))
         assertEquals(0.85f, actual.displaySetting.fontSizeRatio, 0.0001f)
         assertEquals(0.75f, actual.displaySetting.messageBlockTitleFontSizeRatio, 0.0001f)
         assertFalse(actual.displaySetting.compactConversationMap)
         assertFalse(actual.displaySetting.autoHideStudyTopBar)
+        assertFalse(actual.displaySetting.disableAutoShowIme)
         assertTrue(actual.displaySetting.messageJumperOnLeft)
         assertFalse(actual.displaySetting.enableReadingResume)
         assertTrue(actual.displaySetting.enableChemicalStructureRendering)
@@ -102,9 +106,10 @@ class SyncSettingsContractTest {
                 messageBlockTitleFontSizeRatio = 1.25f,
                 compactConversationMap = true,
                 autoHideStudyTopBar = true,
+                disableAutoShowIme = true,
             ),
         )
-        val legacyPayload = """{"displaySetting":{"showMessageJumper":false,"fontSizeRatio":1.75,"messageBlockTitleFontSizeRatio":1.8,"compactConversationMap":false,"autoHideStudyTopBar":false}}"""
+        val legacyPayload = """{"displaySetting":{"showMessageJumper":false,"fontSizeRatio":1.75,"messageBlockTitleFontSizeRatio":1.8,"compactConversationMap":false,"autoHideStudyTopBar":false,"disableAutoShowIme":false}}"""
         val result = SyncSettingsContract.applyChanges(
             current,
             listOf(SyncSettingsContract.Change("extra_setting", SyncSettingsContract.PREFERENCES_KEY, "upsert", legacyPayload)),
@@ -116,6 +121,7 @@ class SyncSettingsContractTest {
         assertEquals(1.25f, result.displaySetting.messageBlockTitleFontSizeRatio, 0.0001f)
         assertTrue(result.displaySetting.compactConversationMap)
         assertTrue(result.displaySetting.autoHideStudyTopBar)
+        assertTrue(result.displaySetting.disableAutoShowIme)
     }
 
     @Test

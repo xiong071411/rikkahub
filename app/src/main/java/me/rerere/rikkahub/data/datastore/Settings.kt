@@ -190,6 +190,7 @@ data class DisplaySetting(
     val messageBlockTitleFontSizeRatio: Float = 1.0f,
     val compactConversationMap: Boolean = false,
     val autoHideStudyTopBar: Boolean = false,
+    val disableAutoShowIme: Boolean = false,
     val enableMessageGenerationHapticEffect: Boolean = false,
     val skipCropImage: Boolean = true,
     val enableNotificationOnMessageGeneration: Boolean = false,

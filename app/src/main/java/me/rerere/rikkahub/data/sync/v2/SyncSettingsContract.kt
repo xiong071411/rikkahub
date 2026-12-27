@@ -42,12 +42,13 @@ object SyncSettingsContract {
     )
     val sharedFields =
         collectionFields.values.toSet() + legacyAiFields + preferenceFields + setOf("assistants", "providers")
-    // 设备屏幕密度与尺寸不同，字号和消息地图紧凑布局只留在本机，不参与云同步也不被远端覆盖。
+    // 设备屏幕密度与尺寸不同，字号、消息地图紧凑布局、资料中心顶栏自动隐藏与禁用输入法自动展开只留在本机，不参与云同步也不被远端覆盖。
     val localOnlyDisplayFields = setOf(
         "fontSizeRatio",
         "messageBlockTitleFontSizeRatio",
         "compactConversationMap",
         "autoHideStudyTopBar",
+        "disableAutoShowIme",
     )
     val localOnlyFields = mapOf(
         "init" to "内存加载状态，不持久化",

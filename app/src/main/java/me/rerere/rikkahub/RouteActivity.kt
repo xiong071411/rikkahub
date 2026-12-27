@@ -9,6 +9,7 @@ import android.os.Bundle
 import android.os.Process
 import android.util.Log
 import android.view.KeyEvent
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -398,6 +399,16 @@ class RouteActivity : ComponentActivity() {
     fun AppRoutes() {
         val toastState = rememberToasterState()
         val settings by settingsStore.settingsFlow.collectAsStateWithLifecycle()
+        val disableAutoShowIme = settings.displaySetting.disableAutoShowIme
+        LaunchedEffect(disableAutoShowIme) {
+            val stateMode = if (disableAutoShowIme) {
+                WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
+            } else {
+                WindowManager.LayoutParams.SOFT_INPUT_STATE_UNSPECIFIED
+            }
+            @Suppress("DEPRECATION")
+            window.setSoftInputMode(stateMode or WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        }
         val performanceMode by devicePerformanceMode.enabled.collectAsStateWithLifecycle()
         val tts = rememberCustomTtsState()
         val asr = rememberCustomAsrState()

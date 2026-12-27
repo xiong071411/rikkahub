@@ -153,7 +153,7 @@ jobs:
 
       - name: Test app sync, study hub, image rotation and settings recovery
         run: |
-          ./gradlew :app:testCoexistNormalDebugUnitTest -PtargetAbis=arm64-v8a -PincludeUniversal=false --tests '*Sync*' --tests '*Study*' --tests '*MemoryRepositoryTest' --tests '*MemoryConsolidat*' --tests '*MemoryPromptTest' --tests '*MemoryToolsTest' --tests '*ChatInputStateTest' --tests '*MarkdownUtilsTest' --tests '*BatchImageRotation*' --tests '*ConversationToolsTest' --tests '*SettingsStoreTest' --tests '*WorkspaceTerminalControlsTest' --tests '*MessageBlockParserTest' --tests '*ChatFlatListModelTest' --tests '*ChatMessageCotTest' --tests '*ChatReadingProgressStoreTest' --tests '*ChatListPreviewNavigationTest' \
+          ./gradlew :app:testCoexistNormalDebugUnitTest -PtargetAbis=arm64-v8a -PincludeUniversal=false --tests '*Sync*' --tests '*Study*' --tests '*MemoryRepositoryTest' --tests '*MemoryConsolidat*' --tests '*MemoryPromptTest' --tests '*MemoryToolsTest' --tests '*ChatInputStateTest' --tests '*MarkdownUtilsTest' --tests '*BatchImageRotation*' --tests '*ConversationToolsTest' --tests '*SettingsStoreTest' --tests '*SettingsFieldsTest' --tests '*SkillsToolsTest' --tests '*McpSkillToolsTest' --tests '*ImagePreviewTransformTest' --tests '*WorkspaceTerminalControlsTest' --tests '*MessageBlockParserTest' --tests '*ChatFlatListModelTest' --tests '*ChatMessageCotTest' --tests '*ChatReadingProgressStoreTest' --tests '*ChatListPreviewNavigationTest' \
             --max-workers=3 --build-cache -Pkotlin.compiler.execution.strategy=in-process \
             '-Dorg.gradle.jvmargs=-Xmx5g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8' --stacktrace
 

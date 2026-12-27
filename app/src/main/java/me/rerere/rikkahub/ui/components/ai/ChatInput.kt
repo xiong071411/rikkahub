@@ -166,11 +166,13 @@ fun ChatInput(
     var isCollapsed by rememberSharedPreferenceBoolean("chat_input_collapsed", false)
     var focusInputOnExpand by remember { mutableStateOf(false) }
 
-    // 展开后等 TextField 重新进入组合并绑定焦点，再唤起键盘；草稿和光标仍由 ChatInputState 持有。
-    LaunchedEffect(isCollapsed, focusInputOnExpand) {
+    // 展开后等 TextField 重新进入组合并绑定焦点，再唤起键盘；禁用自动展开输入法时仅清标记。
+    LaunchedEffect(isCollapsed, focusInputOnExpand, settings.displaySetting.disableAutoShowIme) {
         if (!isCollapsed && focusInputOnExpand) {
-            inputFocusRequester.requestFocus()
-            keyboardController?.show()
+            if (!settings.displaySetting.disableAutoShowIme) {
+                inputFocusRequester.requestFocus()
+                keyboardController?.show()
+            }
             focusInputOnExpand = false
         }
     }

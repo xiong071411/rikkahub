@@ -48,6 +48,7 @@ import me.rerere.hugeicons.stroke.MusicNote03
 import me.rerere.hugeicons.stroke.PaintBoard
 import me.rerere.hugeicons.stroke.Video01
 import me.rerere.rikkahub.R
+import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.data.files.FilesManager
 import me.rerere.rikkahub.ui.components.ui.ImagePreviewDialog
 import me.rerere.ui.sketch.SketchDialog
@@ -78,8 +79,10 @@ internal fun MediaFileInputRow(
     val scope = rememberCoroutineScope()
     var drawingOn by remember { mutableStateOf<UIMessagePart.Image?>(null) }
     drawingOn?.let { part ->
+        val disableAutoShowIme = LocalSettings.current.displaySetting.disableAutoShowIme
         SketchDialog(
             image = part.url.toUri(),
+            autoFocusText = !disableAutoShowIme,
             onDismiss = { drawingOn = null },
             onConfirm = { result ->
                 drawingOn = null

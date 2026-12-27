@@ -476,6 +476,16 @@ fun SettingPreferencesUIPage(vm: SettingVM = koinViewModel()) {
                             Text("浏览资料目录与详情时上滑自动收起顶栏，并将期次与学科筛选栏随列表滚走，下滑即可呼出（仅本机生效，不同步到云端）")
                         },
                     )
+                    switchItem(
+                        checked = displaySetting.disableAutoShowIme,
+                        onCheckedChange = {
+                            updateDisplaySetting(displaySetting.copy(disableAutoShowIme = it))
+                        },
+                        headlineContent = { Text("禁用输入法自动展开") },
+                        supportingContent = {
+                            Text("切换页面、展开输入栏/搜索或进入终端时不自动弹出键盘，仅在手动点击输入框时弹出（仅本机生效，不同步到云端）")
+                        },
+                    )
                 }
             }
 

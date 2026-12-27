@@ -88,6 +88,7 @@ import me.rerere.rikkahub.data.db.entity.WorkspaceEntity
 import me.rerere.rikkahub.data.repository.WorkspaceRepository
 import me.rerere.rikkahub.ui.components.nav.BackButton
 import me.rerere.rikkahub.ui.context.LocalNavController
+import me.rerere.rikkahub.ui.context.LocalSettings
 import me.rerere.rikkahub.ui.context.LocalToaster
 import me.rerere.rikkahub.ui.theme.ColorMode
 import me.rerere.rikkahub.ui.theme.RikkahubTheme
@@ -770,6 +771,7 @@ private fun WorkspaceTerminalTabContent(
     val currentScrollMode by rememberUpdatedState(uiPrefs.scrollMode)
     val currentOnUpdateFontSize by rememberUpdatedState(onUpdateFontSize)
     val currentImeVisible by rememberUpdatedState(WindowInsets.isImeVisible)
+    val currentDisableAutoShowIme by rememberUpdatedState(LocalSettings.current.displaySetting.disableAutoShowIme)
     val currentOnToggleExtraKeysExpanded by rememberUpdatedState(onToggleExtraKeysExpanded)
 
     val viewClient = remember(tab.id) {
@@ -828,7 +830,9 @@ private fun WorkspaceTerminalTabContent(
                         tab.client.terminalView = this
                         viewClient.terminalView = this
                         post {
-                            viewClient.focusAndShowKeyboard()
+                            if (!currentDisableAutoShowIme) {
+                                viewClient.focusAndShowKeyboard()
+                            }
                         }
                     }
                 },

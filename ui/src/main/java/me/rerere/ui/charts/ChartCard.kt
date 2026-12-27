@@ -40,8 +40,10 @@ import me.rerere.hugeicons.HugeIcons
 import me.rerere.hugeicons.stroke.ChartColumn
 import me.rerere.hugeicons.stroke.ChartLineData01
 import me.rerere.hugeicons.stroke.ChartScatter
+import me.rerere.hugeicons.stroke.Fullscreen
 import me.rerere.hugeicons.stroke.Table
 import me.rerere.ui.R
+import me.rerere.ui.diagrams.DiagramPreviewDialog
 
 enum class ChartDisplayMode { Chart, Table }
 
@@ -56,6 +58,7 @@ fun ChartCard(
     initialMode: ChartDisplayMode = ChartDisplayMode.Chart,
 ) {
     var mode by rememberSaveable { mutableStateOf(initialMode) }
+    var showFullScreen by remember { mutableStateOf(false) }
     val colors = remember(spec) { spec.seriesColors() }
     val seriesNames = spec.series.mapIndexed { index, series ->
         series.name ?: stringResource(R.string.chart_series_name, index + 1)
@@ -93,11 +96,40 @@ fun ChartCard(
                         }
                     }
                 }
-                ChartModeToggle(
-                    style = spec.style,
-                    mode = mode,
-                    onModeChange = { mode = it },
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (mode == ChartDisplayMode.Chart) {
+                        val shape = RoundedCornerShape(6.dp)
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .padding(2.dp)
+                                    .clip(shape)
+                                    .clickable(role = Role.Button, onClickLabel = "全屏查看图像") {
+                                        showFullScreen = true
+                                    }
+                                    .padding(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = HugeIcons.Fullscreen,
+                                    contentDescription = "全屏查看图像",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
+                        }
+                    }
+                    ChartModeToggle(
+                        style = spec.style,
+                        mode = mode,
+                        onModeChange = { mode = it },
+                    )
+                }
             }
 
             when (mode) {
@@ -132,6 +164,52 @@ fun ChartCard(
 
                 ChartDisplayMode.Table -> {
                     ChartTable(spec = spec, colors = colors, seriesNames = seriesNames, modifier = Modifier.fillMaxWidth())
+                }
+            }
+        }
+    }
+
+    if (showFullScreen) {
+        DiagramPreviewDialog(
+            title = spec.title,
+            onDismissRequest = { showFullScreen = false },
+        ) { previewModifier ->
+            Column(
+                modifier = previewModifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                spec.yAxis.title?.let {
+                    Text(
+                        text = it,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                ChartPlot(
+                    spec = spec,
+                    colors = colors,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                )
+                spec.xAxis.title?.let {
+                    Text(
+                        text = it,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                if (spec.series.size > 1 || spec.series.any { it.name != null }) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        spec.series.indices.forEach { index ->
+                            LegendItem(color = colors[index], label = seriesNames[index])
+                        }
+                    }
                 }
             }
         }
