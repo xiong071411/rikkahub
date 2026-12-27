@@ -409,6 +409,7 @@ class AutoSyncCoordinator internal constructor(
         backupReminderConfig = BackupReminderConfig(),
         syncServerConfig = SyncServerConfig(),
         sponsorAlertDismissedAt = 0,
+        chatGPTRegistrations = emptyList(),
         displaySetting = s.displaySetting.copy(
             fontSizeRatio = 1.0f,
             messageBlockTitleFontSizeRatio = 1.0f,

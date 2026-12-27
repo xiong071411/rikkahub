@@ -124,7 +124,7 @@
   <string name="assistant_page_tab_basic">基本設定</string>
   <string name="assistant_page_tab_extensions">擴充功能</string>
   <string name="assistant_page_tab_local_tools">本地工具</string>
-  <string name="assistant_page_tab_mcp">MCP</string>
+  <string name="assistant_page_tab_mcp">連接器 (MCP)</string>
   <string name="assistant_page_tab_memory">記憶</string>
   <string name="assistant_page_tab_prompt">提示詞</string>
   <string name="assistant_page_tab_request">自定義請求</string>
@@ -403,7 +403,7 @@
   <string name="language_spanish">🇪🇸 西班牙文</string>
   <string name="language_traditional_chinese">🇨🇳 繁體中文</string>
   <string name="mcp_picker_syncing">正在同步MCP伺服器...</string>
-  <string name="mcp_picker_title">MCP伺服器</string>
+  <string name="mcp_picker_title">連接器 (MCP)</string>
   <string name="menu">選單</string>
   <string name="menu_page_afternoon_greeting">下午好\uD83D\uDC4B</string>
   <string name="menu_page_evening_greeting">晚上好\uD83D\uDC4B</string>
@@ -719,7 +719,7 @@
   <string name="setting_mcp_page_sse_url_placeholder">https://example.com/sse</string>
   <string name="setting_mcp_page_streamable_http_url_desc">串流HTTP伺服器的URL地址</string>
   <string name="setting_mcp_page_streamable_http_url_placeholder">https://example.com/mcp</string>
-  <string name="setting_mcp_page_title">MCP</string>
+  <string name="setting_mcp_page_title">連接器 (MCP)</string>
   <string name="setting_mcp_page_tools">工具</string>
   <string name="setting_mcp_page_tools_unavailable_message">添加MCP Server時無法查看工具列表，請添加完後再來查看</string>
   <string name="setting_mcp_page_transport_type">傳輸類型</string>
@@ -780,7 +780,7 @@
   <string name="setting_page_extensions_desc">管理提示注入、技能等功能</string>
   <string name="setting_page_general_settings">通用設定</string>
   <string name="setting_page_interaction_notification_settings">互動與通知</string>
-  <string name="setting_page_mcp">MCP</string>
+  <string name="setting_page_mcp">連接器 (MCP)</string>
   <string name="setting_page_mcp_desc">配置MCP伺服器</string>
   <string name="setting_page_message_display_settings">訊息顯示</string>
   <string name="setting_page_model_and_services">模型與服務</string>
@@ -1657,7 +1657,7 @@
   <string name="setting_provider_page_sign_out">登出</string>
   <string name="setting_provider_page_waiting_authorization">正在等待授權</string>
   <string name="setting_provider_page_waiting_authorization_desc">請在瀏覽器中完成登入，或點按取消</string>
-  <string name="setting_provider_page_chatgpt_disclaimer">透過 Codex 後端使用您的 ChatGPT 訂閱。實驗性：OpenAI 可能隨時變更或限制此功能。</string>
+  <string name="setting_provider_page_chatgpt_disclaimer">符合條件的請求在 RikkaHub 中會使用你的 ChatGPT 方案。你可以在 ChatGPT 設定中查看用量、設定限制或中斷 RikkaHub 的連線。</string>
   <string name="setting_provider_page_usage">用量</string>
   <string name="setting_provider_page_usage_loading">正在載入用量</string>
   <string name="setting_provider_page_usage_failed">無法載入用量</string>
@@ -1999,4 +1999,11 @@
   <string name="workspace_detail_exit_selection">退出選取</string>
   <string name="workspace_detail_name_exists">已有相同名稱的檔案或資料夾</string>
   <string name="chat_generation_provider_busy">提供商暫時忙碌</string>
+  <string name="setting_provider_page_continue_with_chatgpt">使用 ChatGPT 繼續</string>
+  <string name="setting_provider_page_chatgpt_other_account">使用其他 ChatGPT 帳號</string>
+  <string name="setting_provider_page_chatgpt_manage_usage">管理用量</string>
+  <string name="setting_provider_page_chatgpt_plan_not_granted">已登入，但 RikkaHub 未被允許使用你的 ChatGPT 方案。請重新登入並允許使用方案。</string>
+  <string name="setting_provider_page_chatgpt_session_not_revoked">已在此裝置上登出，但無法結束 ChatGPT 工作階段。您可以在 ChatGPT 設定中中斷 RikkaHub 的連線。</string>
+  <string name="assistant_page_memory_export_success">記憶已匯出</string>
+  <string name="assistant_page_memory_import_result">已新增：%1$d，已更新：%2$d，未變更：%3$d，已略過：%4$d</string>
 </resources>

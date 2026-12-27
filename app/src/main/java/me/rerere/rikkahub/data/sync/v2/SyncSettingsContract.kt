@@ -59,6 +59,7 @@ object SyncSettingsContract {
         "webServerJwtEnabled" to "设备内置服务", "webServerAccessPassword" to "设备访问凭据",
         "webServerLocalhostOnly" to "设备监听范围", "backupReminderConfig" to "本机备份提醒与时间",
         "syncServerConfig" to "同步地址、凭据及本机进度", "sponsorAlertDismissedAt" to "本机提示状态",
+        "chatGPTRegistrations" to "本机 ChatGPT 登录客户端注册",
     )
 
     fun buildExtraSettings(settings: Settings, json: Json, filesDir: File?): Map<String, String> {

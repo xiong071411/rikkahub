@@ -172,7 +172,7 @@
   <string name="backup_page_password">Passwort</string>
   <string name="assistant_page_tab_extensions">Erweiterungen</string>
   <string name="assistant_page_tab_local_tools">Lokale Tools</string>
-  <string name="assistant_page_tab_mcp">MCP</string>
+  <string name="assistant_page_tab_mcp">Konnektoren (MCP)</string>
   <string name="assistant_page_tab_memory">Erinnerungen</string>
   <string name="assistant_page_tab_prompt">Prompts</string>
   <string name="assistant_page_tab_request">Benutzerdefinierte Anfrage</string>
@@ -385,7 +385,7 @@
   <string name="language_spanish">🇪🇸 Español</string>
   <string name="language_traditional_chinese">🇨🇳 繁體中文</string>
   <string name="mcp_picker_syncing">MCP-Server werden synchronisiert...</string>
-  <string name="mcp_picker_title">MCP-Server</string>
+  <string name="mcp_picker_title">Konnektoren (MCP)</string>
   <string name="menu">Menü</string>
   <string name="menu_page_afternoon_greeting">Guten Tag👋</string>
   <string name="menu_page_evening_greeting">Guten Abend👋</string>
@@ -746,7 +746,7 @@
   <string name="setting_mcp_page_sse_url_placeholder">https://example.com/sse</string>
   <string name="setting_mcp_page_streamable_http_url_desc">URL-Adresse für Streamable-HTTP-Server</string>
   <string name="setting_mcp_page_streamable_http_url_placeholder">https://example.com/mcp</string>
-  <string name="setting_mcp_page_title">MCP</string>
+  <string name="setting_mcp_page_title">Konnektoren (MCP)</string>
   <string name="setting_files_page_title">Dateiverwaltung</string>
   <string name="setting_mcp_page_add_header">Header hinzufügen</string>
   <string name="setting_mcp_page_add_one_to_get_started">Füge einen hinzu, um loszulegen</string>
@@ -850,7 +850,7 @@
   <string name="setting_page_extensions_desc">Prompt-Injektionen, Skills und mehr verwalten</string>
   <string name="setting_page_general_settings">Allgemeine Einstellungen</string>
   <string name="setting_page_interaction_notification_settings">Interaktion &amp; Benachrichtigungen</string>
-  <string name="setting_page_mcp">MCP</string>
+  <string name="setting_page_mcp">Konnektoren (MCP)</string>
   <string name="setting_page_mcp_desc">MCP-Server konfigurieren</string>
   <string name="setting_page_message_display_settings">Nachrichtenanzeige</string>
   <string name="setting_page_model_and_services">Modelle &amp; Dienste</string>
@@ -1660,7 +1660,7 @@
   <string name="setting_provider_page_sign_out">Abmelden</string>
   <string name="setting_provider_page_waiting_authorization">Warte auf Autorisierung</string>
   <string name="setting_provider_page_waiting_authorization_desc">Schließe die Anmeldung im Browser ab oder tippe zum Abbrechen.</string>
-  <string name="setting_provider_page_chatgpt_disclaimer">Nutzt dein ChatGPT-Abonnement über das Codex-Backend. Experimentell: OpenAI kann dies jederzeit ändern oder einschränken.</string>
+  <string name="setting_provider_page_chatgpt_disclaimer">Berechtigte Anfragen in RikkaHub nutzen dein ChatGPT-Abo. In den ChatGPT-Einstellungen kannst du deine Nutzung einsehen, ein Limit festlegen oder RikkaHub trennen.</string>
   <string name="setting_provider_page_usage">Nutzung</string>
   <string name="setting_provider_page_usage_loading">Nutzung wird geladen</string>
   <string name="setting_provider_page_usage_failed">Nutzung konnte nicht geladen werden</string>
@@ -1989,4 +1989,11 @@
   <string name="workspace_detail_exit_selection">Auswahl beenden</string>
   <string name="workspace_detail_name_exists">Eine Datei oder ein Ordner mit diesem Namen existiert bereits</string>
   <string name="chat_generation_provider_busy">Anbieter ist vorübergehend ausgelastet</string>
+  <string name="setting_provider_page_continue_with_chatgpt">Mit ChatGPT fortfahren</string>
+  <string name="setting_provider_page_chatgpt_other_account">Ein anderes ChatGPT-Konto verwenden</string>
+  <string name="setting_provider_page_chatgpt_manage_usage">Nutzung verwalten</string>
+  <string name="setting_provider_page_chatgpt_plan_not_granted">Angemeldet, aber RikkaHub durfte deinen ChatGPT-Plan nicht verwenden. Melde dich erneut an und erlaube die Nutzung des Plans.</string>
+  <string name="setting_provider_page_chatgpt_session_not_revoked">Auf diesem Gerät abgemeldet, aber die ChatGPT-Sitzung konnte nicht beendet werden. Du kannst RikkaHub in den ChatGPT-Einstellungen trennen.</string>
+  <string name="assistant_page_memory_export_success">Erinnerungen exportiert</string>
+  <string name="assistant_page_memory_import_result">Hinzugefügt: %1$d, aktualisiert: %2$d, unverändert: %3$d, übersprungen: %4$d</string>
 </resources>

@@ -20,6 +20,7 @@ import me.rerere.rikkahub.data.datastore.Settings
 import me.rerere.rikkahub.data.datastore.SettingsStore
 import me.rerere.rikkahub.data.datastore.migration.SettingsJsonMigrator
 import me.rerere.rikkahub.data.datastore.settingsPreferencesFile
+import me.rerere.rikkahub.data.datastore.withoutChatGPTCredentials
 import me.rerere.rikkahub.data.db.AppDatabase
 import me.rerere.rikkahub.data.db.AppDatabaseFactory
 import me.rerere.rikkahub.data.db.SQLiteConfiguration
@@ -44,7 +45,7 @@ class BackupManager(
     private val restoreMutex = Mutex()
 
     suspend fun createBackup(includeDatabase: Boolean, includeFiles: Boolean): File = withContext(Dispatchers.IO) {
-        val settings = settingsStore.awaitLoaded()
+        val settings = settingsStore.awaitLoaded().withoutChatGPTCredentials()
         createArchive(context, includeFiles, if (includeDatabase) ::createDatabaseSnapshot else null) { zip ->
             zip.putNextEntry(ZipEntry("settings.json"))
             val settingsJson = json.encodeSettings(settings, settingsStore.launchCountFlow.first())

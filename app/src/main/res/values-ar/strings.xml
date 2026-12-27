@@ -136,7 +136,7 @@
   <string name="assistant_page_tab_basic">الإعدادات الأساسية</string>
   <string name="assistant_page_tab_extensions">الإضافات</string>
   <string name="assistant_page_tab_local_tools">الأدوات المحلية</string>
-  <string name="assistant_page_tab_mcp">MCP</string>
+  <string name="assistant_page_tab_mcp">الموصلات (MCP)</string>
   <string name="assistant_page_tab_memory">الذاكرة</string>
   <string name="assistant_page_tab_prompt">المطالبات</string>
   <string name="assistant_page_tab_request">طلب مخصص</string>
@@ -500,7 +500,7 @@
   <string name="log_page_record_requests">تسجيل الطلبات</string>
   <string name="log_page_record_requests_desc">التقاط رؤوس الطلبات وأجسامها والبيانات الوصفية للاستجابة</string>
   <string name="mcp_picker_syncing">جارٍ مزامنة خوادم MCP...</string>
-  <string name="mcp_picker_title">خوادم MCP</string>
+  <string name="mcp_picker_title">الموصلات (MCP)</string>
   <string name="menu">القائمة</string>
   <string name="menu_page_afternoon_greeting">مساء الخير\uD83D\uDC4B</string>
   <string name="menu_page_evening_greeting">مساء الخير👋</string>
@@ -868,7 +868,7 @@
   <string name="setting_mcp_page_sse_url_placeholder">https://example.com/sse</string>
   <string name="setting_mcp_page_streamable_http_url_desc">عنوان URL لخادم Streamable HTTP</string>
   <string name="setting_mcp_page_streamable_http_url_placeholder">https://example.com/mcp</string>
-  <string name="setting_mcp_page_title">MCP</string>
+  <string name="setting_mcp_page_title">الموصلات (MCP)</string>
   <string name="setting_mcp_page_tools">الأدوات</string>
   <string name="setting_mcp_page_tools_unavailable_message">تعذّر عرض قائمة الأدوات عند إضافة خادم MCP، يرجى التحقق مرة أخرى بعد الإضافة</string>
   <string name="setting_mcp_page_transport_type">نوع النقل</string>
@@ -942,7 +942,7 @@
   <string name="setting_page_extensions_desc">إدارة حقن المطالبات والمهارات والمزيد</string>
   <string name="setting_page_general_settings">الإعدادات العامة</string>
   <string name="setting_page_interaction_notification_settings">التفاعل &amp;amp; الإشعارات</string>
-  <string name="setting_page_mcp">MCP</string>
+  <string name="setting_page_mcp">الموصلات (MCP)</string>
   <string name="setting_page_mcp_desc">تكوين خوادم MCP</string>
   <string name="setting_page_message_display_settings">عرض الرسائل</string>
   <string name="setting_page_model_and_services">النماذج والخدمات</string>
@@ -1647,7 +1647,7 @@
   <string name="setting_provider_page_sign_out">تسجيل الخروج</string>
   <string name="setting_provider_page_waiting_authorization">بانتظار التفويض</string>
   <string name="setting_provider_page_waiting_authorization_desc">أكمل تسجيل الدخول في المتصفح، أو اضغط للإلغاء</string>
-  <string name="setting_provider_page_chatgpt_disclaimer">يستخدم اشتراكك في ChatGPT عبر الواجهة الخلفية Codex. تجريبي: قد تغيّر OpenAI هذا أو تقيّده في أي وقت.</string>
+  <string name="setting_provider_page_chatgpt_disclaimer">تستخدم الطلبات المؤهلة في RikkaHub خطة ChatGPT الخاصة بك. يمكنك مراجعة الاستخدام أو تعيين حد أو قطع اتصال RikkaHub في إعدادات ChatGPT.</string>
   <string name="setting_provider_page_usage">الاستخدام</string>
   <string name="setting_provider_page_usage_loading">جارٍ تحميل الاستخدام</string>
   <string name="setting_provider_page_usage_failed">تعذّر تحميل الاستخدام</string>
@@ -1989,4 +1989,11 @@
   <string name="workspace_detail_exit_selection">إنهاء التحديد</string>
   <string name="workspace_detail_name_exists">يوجد ملف أو مجلد بهذا الاسم بالفعل</string>
   <string name="chat_generation_provider_busy">المزوّد مشغول مؤقتًا</string>
+  <string name="setting_provider_page_continue_with_chatgpt">المتابعة مع ChatGPT</string>
+  <string name="setting_provider_page_chatgpt_other_account">استخدام حساب ChatGPT آخر</string>
+  <string name="setting_provider_page_chatgpt_manage_usage">إدارة الاستخدام</string>
+  <string name="setting_provider_page_chatgpt_plan_not_granted">تم تسجيل الدخول، ولكن لم يُسمح لـ RikkaHub باستخدام خطة ChatGPT الخاصة بك. سجّل الدخول مرة أخرى واسمح باستخدام الخطة.</string>
+  <string name="setting_provider_page_chatgpt_session_not_revoked">تم تسجيل الخروج على هذا الجهاز، لكن تعذّر إنهاء جلسة ChatGPT. يمكنك فصل RikkaHub من إعدادات ChatGPT.</string>
+  <string name="assistant_page_memory_export_success">تم تصدير الذكريات</string>
+  <string name="assistant_page_memory_import_result">تمت الإضافة: %1$d، تم التحديث: %2$d، دون تغيير: %3$d، تم التخطي: %4$d</string>
 </resources>

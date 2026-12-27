@@ -212,7 +212,7 @@
   <string name="backup_page_unknown_error">เกิดข้อผิดพลาดที่ไม่ทราบสาเหตุ</string>
   <string name="assistant_page_tab_extensions">ส่วนขยาย</string>
   <string name="assistant_page_tab_local_tools">เครื่องมือภายในเครื่อง</string>
-  <string name="assistant_page_tab_mcp">MCP</string>
+  <string name="assistant_page_tab_mcp">ตัวเชื่อมต่อ (MCP)</string>
   <string name="assistant_page_tab_memory">ความจำ</string>
   <string name="assistant_page_tab_prompt">พรอมต์</string>
   <string name="assistant_page_tab_request">คำขอกำหนดเอง</string>
@@ -454,7 +454,7 @@
   <string name="language_spanish">🇪🇸 Español</string>
   <string name="language_traditional_chinese">🇨🇳 繁體中文</string>
   <string name="mcp_picker_syncing">กำลังซิงค์เซิร์ฟเวอร์ MCP...</string>
-  <string name="mcp_picker_title">เซิร์ฟเวอร์ MCP</string>
+  <string name="mcp_picker_title">ตัวเชื่อมต่อ (MCP)</string>
   <string name="menu">เมนู</string>
   <string name="menu_page_afternoon_greeting">สวัสดีตอนบ่าย\uD83D\uDC4B</string>
   <string name="menu_page_evening_greeting">สวัสดีตอนเย็น\uD83D\uDC4B</string>
@@ -756,7 +756,7 @@
   <string name="setting_mcp_page_sse_url_placeholder">https://example.com/sse</string>
   <string name="setting_mcp_page_streamable_http_url_desc">ที่อยู่ URL สำหรับเซิร์ฟเวอร์ Streamable HTTP</string>
   <string name="setting_mcp_page_streamable_http_url_placeholder">https://example.com/mcp</string>
-  <string name="setting_mcp_page_title">MCP</string>
+  <string name="setting_mcp_page_title">ตัวเชื่อมต่อ (MCP)</string>
   <string name="setting_mcp_page_header_name_placeholder">เช่น: Authorization</string>
   <string name="setting_mcp_page_header_value">ค่าส่วนหัว</string>
   <string name="setting_mcp_page_header_value_placeholder">เช่น: Bearer token123</string>
@@ -810,7 +810,7 @@
   <string name="setting_page_extensions_desc">จัดการการแทรกพรอมต์ ทักษะ และอื่น ๆ</string>
   <string name="setting_page_general_settings">การตั้งค่าทั่วไป</string>
   <string name="setting_page_interaction_notification_settings">การโต้ตอบ &amp; การแจ้งเตือน</string>
-  <string name="setting_page_mcp">MCP</string>
+  <string name="setting_page_mcp">ตัวเชื่อมต่อ (MCP)</string>
   <string name="setting_page_mcp_desc">กำหนดค่าเซิร์ฟเวอร์ MCP</string>
   <string name="setting_page_message_display_settings">การแสดงข้อความ</string>
   <string name="setting_page_model_and_services">โมเดล &amp; บริการ</string>
@@ -1620,7 +1620,7 @@
   <string name="setting_provider_page_sign_out">ออกจากระบบ</string>
   <string name="setting_provider_page_waiting_authorization">กำลังรอการอนุญาต</string>
   <string name="setting_provider_page_waiting_authorization_desc">ลงชื่อเข้าใช้ให้เสร็จสิ้นในเบราว์เซอร์ หรือแตะเพื่อยกเลิก</string>
-  <string name="setting_provider_page_chatgpt_disclaimer">ใช้การสมัครสมาชิก ChatGPT ของคุณผ่านแบ็กเอนด์ Codex เป็นฟีเจอร์ทดลอง: OpenAI อาจเปลี่ยนแปลงหรือจำกัดสิ่งนี้ได้ทุกเมื่อ</string>
+  <string name="setting_provider_page_chatgpt_disclaimer">คำขอที่เข้าเงื่อนไขใน RikkaHub จะใช้แพ็กเกจ ChatGPT ของคุณ คุณสามารถตรวจสอบการใช้งาน กำหนดขีดจำกัด หรือยกเลิกการเชื่อมต่อ RikkaHub ได้ในการตั้งค่า ChatGPT</string>
   <string name="setting_provider_page_usage">การใช้งาน</string>
   <string name="setting_provider_page_usage_loading">กำลังโหลดการใช้งาน</string>
   <string name="setting_provider_page_usage_failed">ไม่สามารถโหลดการใช้งานได้</string>
@@ -1988,4 +1988,11 @@
   <string name="workspace_detail_exit_selection">ออกจากการเลือก</string>
   <string name="workspace_detail_name_exists">มีไฟล์หรือโฟลเดอร์ชื่อนี้อยู่แล้ว</string>
   <string name="chat_generation_provider_busy">ผู้ให้บริการไม่ว่างชั่วคราว</string>
+  <string name="setting_provider_page_continue_with_chatgpt">ดำเนินการต่อด้วย ChatGPT</string>
+  <string name="setting_provider_page_chatgpt_other_account">ใช้บัญชี ChatGPT อื่น</string>
+  <string name="setting_provider_page_chatgpt_manage_usage">จัดการการใช้งาน</string>
+  <string name="setting_provider_page_chatgpt_plan_not_granted">ลงชื่อเข้าใช้แล้ว แต่ RikkaHub ไม่ได้รับอนุญาตให้ใช้แพ็กเกจ ChatGPT ของคุณ โปรดลงชื่อเข้าใช้อีกครั้งและอนุญาตให้ใช้แพ็กเกจ</string>
+  <string name="setting_provider_page_chatgpt_session_not_revoked">ออกจากระบบบนอุปกรณ์นี้แล้ว แต่ไม่สามารถยุติเซสชัน ChatGPT ได้ คุณสามารถยกเลิกการเชื่อมต่อ RikkaHub ได้ในการตั้งค่าของ ChatGPT</string>
+  <string name="assistant_page_memory_export_success">ส่งออกความจำแล้ว</string>
+  <string name="assistant_page_memory_import_result">เพิ่ม: %1$d, อัปเดต: %2$d, ไม่เปลี่ยนแปลง: %3$d, ข้าม: %4$d</string>
 </resources>
